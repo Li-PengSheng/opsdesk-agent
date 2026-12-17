@@ -1,0 +1,382 @@
+---
+title: OpsDesk — AI 智能工单与异步故障诊断平台（项目完整说明文档 v0.1.1）
+tags:
+  - OpsDesk
+  - Go
+  - PostgreSQL
+  - Agent
+  - 项目设计
+updated: 2026-12-17
+---
+
+# OpsDesk — AI 智能工单与异步故障诊断平台（v0.1.1 规格说明书）
+
+> [!info] 文档定位
+> 本文档是 **OpsDesk（仓库名：`opsdesk-agent`）** 的开发规格唯一事实来源（Single Source of Truth；设计目标，并非已实现）。
+> 无论是人类开发，还是交给 AI 编程助手（Cursor / Claude Code / Antigravity 等）辅助编码，**一律严格遵循本文档的选型、表结构、一致性契约与边界限制，禁止擅自扩展技术栈或过度设计。**
+
+---
+
+## 一、项目目标与定位
+
+### 1.1 解决什么问题
+面向企业内部服务故障处理场景：用户提交服务异常工单，后端通过异步任务驱动 AI Agent 自动收集工单上下文、查询服务监控指标、检索排障手册（Runbook）并生成结构化诊断报告，最终由人工确认并关闭工单。
+
+### 1.2 工程与求职定位
+* **对业务后端**：完整覆盖关系型数据库建模（PostgreSQL）、联合索引分页、唯一约束幂等、Transactional Outbox、RabbitMQ 异步消费与重试、Redis 限流/缓存与分级降级、用户资源越权防护。
+* **对 AI 应用工程**：完整覆盖 Go 原生 `Agent Loop`、只读 `Tool Calling` 白名单与参数校验、步骤级可观测审计（`job_steps`）、基于 Mock LLM 的异常场景可复现测试。
+* **工期约束**：单人 **2 周** 完成可运行、可测试、可演示的 v0.1 MVP。
+
+---
+
+## 二、最终锁定技术栈（禁止擅自新增）
+
+| 模块 | 选型 | 说明 |
+|---|---|---|
+| 语言 | Go 1.27.5 | 唯一后端语言 |
+| Web 框架 | Gin v1.12.0 | REST API 路由与中间件 |
+| 数据库 | PostgreSQL 18.7 | 唯一持久化事实来源（不使用 GORM） |
+| 数据库驱动 | `jackc/pgx/v5` v5.11.0 + `pgxpool` | 原生手写 SQL，显式控制事务与错误 |
+| 数据库迁移 | `golang-migrate/migrate/v4` v4.20.1 | 管理 SQL DDL 版本化迁移 |
+| 缓存与限流 | Redis 8.2.x Extended (`redis/go-redis/v9` v9.23.0) | 接口限流 + 终态诊断报告 Cache-Aside 缓存 |
+| 消息队列 | RabbitMQ 4.4.2 (`rabbitmq/amqp091-go` v1.15.0) | 异步诊断任务分发 |
+| AI 能力 | OpenAI 兼容 Tool Calling API | 抽象为 `LLMClient` 接口，支持 Mock 测试 |
+| 部署运行 | Docker Compose | 一键拉起 PG + Redis + RabbitMQ（及可选服务） |
+| 测试 | Go `testing` + 集成测试 | 覆盖核心并发、幂等、崩溃恢复与越权场景 |
+
+### 版本基线（2026-12-17）
+
+- Go 1.27.5 是当前稳定补丁；PG 19 已发布，但选成熟的 18.7（支持至 2030）；Redis 8.2 Extended 支持至 2030-09-01；RabbitMQ 4.4 当前仍有社区支持。稳定性优先，不要求所有组件追最新主版本。
+- 目标镜像：`golang:1.27.5`、`postgres:18.7`、`redis:8.2`、`rabbitmq:4.4.2-management`。初始化时实际拉取、核对可用 tag 和架构，锁定补丁或 digest；不使用 latest。PG 18+ 数据卷挂载 /var/lib/postgresql，不沿用旧 /var/lib/postgresql/data。PG、MQ 配置持久化卷及健康检查。
+- 使用 Docker Compose plugin（docker compose）。Go 依赖固定到 go.mod/go.sum，CI 与 Dockerfile 同工具链。以上为官方发布资料核对的起始基线，尚未验证镜像及依赖组合。
+- 官方版本链接：[Go](https://go.dev/dl/) · [PostgreSQL](https://www.postgresql.org/support/versioning/) · [Redis](https://redis.io/docs/latest/operate/oss_and_stack/install/version-mgmt/) · [RabbitMQ](https://www.rabbitmq.com/release-information) · [Gin](https://github.com/gin-gonic/gin/releases) · [pgx](https://github.com/jackc/pgx/releases) · [go-redis](https://github.com/redis/go-redis/releases) · [amqp091-go](https://github.com/rabbitmq/amqp091-go/releases) · [migrate](https://github.com/golang-migrate/migrate/releases)。
+
+### 坚决不做（v0.1 范围冻结）
+* ❌ 不做多 Agent 协作、不引入 LangChain/LangGraph 等重型框架
+* ❌ 不做 RAG、向量数据库（pgvector 等）和复杂知识库
+* ❌ 不做 Kubernetes 部署、不拆微服务、不用 Kafka
+* ❌ 不做 RBAC 复杂权限系统、不做模型微调、不写复杂 Vue/React 前端（最后有余力再补极简静态 HTML）
+* ❌ 不配 RabbitMQ 死信队列/延时插件（延时重试统一由 Outbox `available_at` 扫表完成）
+
+---
+
+## 三、系统架构与进程拓扑
+
+采用**单仓双进程**架构：
+
+```text
+[Client / 静态页]
+       │  HTTP (X-API-Key)
+       ▼
+┌─────────────────────────────────────────┐
+│ cmd/api (Gin HTTP Server)               │
+│  - 鉴权 & 资源归属校验                    │
+│  - Redis 限流 / 终态报告缓存              │
+│  - 工单 CRUD + 幂等创建任务 + Outbox 事务 │
+└───────┬─────────────────────────┬───────┘
+        │                         │
+        ▼ (pgxpool)               ▼ (Cache / RateLimit)
+┌───────────────┐         ┌───────────────┐
+│ PostgreSQL 18.7 │         │    Redis 8.2  │
+└───────▲───────┘         └───────────────┘
+        │
+        │ (Outbox 轮询 / 状态抢占 / 租约扫描 / 结果回写)
+┌───────┴─────────────────────────────────┐
+│ cmd/worker (后台守护进程，包含 3 个协程)   │
+│  1. Outbox Publisher (单实例轮询发送 MQ)  │
+│  2. Job Consumer (消费 MQ -> Agent Loop) │
+│  3. Lease Reaper (扫描过期租约 -> 重置重试)│
+└───────▲─────────────────────────────────┘
+        │ AMQP (Publish Confirm / Manual Ack)
+┌───────┴───────┐
+│  RabbitMQ 4.4 │
+└───────────────┘
+```
+
+### 建议目录结构
+```text
+opsdesk-agent/
+├── cmd/
+│   ├── api/main.go               # HTTP 服务入口
+│   └── worker/main.go            # Outbox Publisher + Consumer + Lease Reaper 入口
+├── internal/
+│   ├── config/                   # 环境变量配置加载
+│   ├── db/
+│   │   ├── migrations/           # golang-migrate SQL 迁移文件
+│   │   └── postgres.go           # pgxpool 初始化与事务辅助
+│   ├── middleware/               # Auth (API Key), RateLimit, RequestID, Recovery
+│   ├── handler/                  # Gin HTTP Handlers (tickets, jobs)
+│   ├── service/                  # 业务逻辑层（工单、任务提交、Outbox、租约恢复）
+│   ├── repo/                     # 原生 pgx SQL 数据访问层
+│   ├── mq/                       # RabbitMQ 连接、Publisher、Consumer 封装
+│   ├── cache/                    # Redis 限流、缓存及降级封装
+│   └── agent/
+│       ├── loop.go               # Go Agent Loop 核心调度
+│       ├── llm.go                # LLMClient 接口、OpenAI 实现、Mock 实现
+│       └── tools.go              # Tool 接口与 3 个只读工具注册表
+├── docs/
+│   ├── SPEC.md                   # 唯一正式规格（本文件）
+│   └── runbooks/                 # 示例故障处理手册（Markdown/YAML）
+├── docker-compose.yml
+├── Makefile
+└── README.md
+```
+
+---
+
+## 四、PostgreSQL 数据库设计（5 张核心表）
+
+> 状态约定统一使用 `SMALLINT`，由 Go 代码中的常量枚举映射。
+
+### 4.1 `users`（用户与 API Key 映射）
+```sql
+CREATE TABLE users (
+    id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    username    VARCHAR(64) NOT NULL UNIQUE,
+    api_key_hash CHAR(64) NOT NULL UNIQUE, -- SHA-256 of high-entropy API key
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+-- 显式本地 seed 命令从环境变量读取两个测试用户 API Key，存 hash；迁移不含密钥
+```
+
+### 4.2 `tickets`（工单业务实体）
+* 状态枚举：`0 = OPEN`，`1 = IN_PROGRESS`，`2 = RESOLVED`
+* **业务分离原则**：诊断任务执行成功（`diagnosis_jobs.status = SUCCEEDED`）不代表工单自动关闭，必须由用户人工确认后将工单置为 `RESOLVED`。
+
+```sql
+CREATE TABLE tickets (
+    id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id       BIGINT NOT NULL REFERENCES users(id),
+    title         VARCHAR(200) NOT NULL,
+    description   TEXT NOT NULL,
+    service_name  VARCHAR(64) NOT NULL,
+    priority      SMALLINT NOT NULL DEFAULT 2 CHECK (priority BETWEEN 1 AND 3), -- 1:高 2:中 3:低
+    status        SMALLINT NOT NULL DEFAULT 0 CHECK (status IN (0,1,2)), -- 0:OPEN 1:IN_PROGRESS 2:RESOLVED
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (id, user_id)
+);
+
+-- 覆盖“按用户 + 状态 + 时间倒序分页”查询
+CREATE INDEX idx_tickets_user_status_time
+    ON tickets (user_id, status, created_at DESC, id DESC);
+CREATE INDEX idx_tickets_user_time ON tickets (user_id, created_at DESC, id DESC);
+```
+
+### 4.3 `diagnosis_jobs`（异步诊断任务核心表）
+* 状态枚举：`0 = PENDING`，`1 = RUNNING`，`2 = SUCCEEDED`，`3 = FAILED`
+
+```sql
+CREATE TABLE diagnosis_jobs (
+    id               BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    ticket_id        BIGINT NOT NULL,
+    user_id          BIGINT NOT NULL REFERENCES users(id),
+    idempotency_key  VARCHAR(64) NOT NULL,
+    request_hash     CHAR(64) NOT NULL,
+    status           SMALLINT NOT NULL DEFAULT 0 CHECK (status IN (0,1,2,3)),
+    attempt          INT NOT NULL DEFAULT 0,
+    max_attempts     INT NOT NULL DEFAULT 3 CHECK (max_attempts BETWEEN 1 AND 3),
+    run_token        UUID,
+    lease_until      TIMESTAMPTZ,
+    ticket_snapshot  JSONB NOT NULL,
+    result           JSONB,
+    error_message    TEXT,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT uk_jobs_user_idem UNIQUE (user_id, idempotency_key),
+    FOREIGN KEY (ticket_id, user_id) REFERENCES tickets(id, user_id),
+    CHECK (attempt >= 0 AND attempt <= max_attempts),
+    CHECK ((status = 1 AND run_token IS NOT NULL AND lease_until IS NOT NULL)
+        OR (status <> 1 AND run_token IS NULL AND lease_until IS NULL)),
+    CHECK ((status = 2 AND result IS NOT NULL) OR (status <> 2 AND result IS NULL))
+);
+
+CREATE INDEX idx_jobs_ticket_time ON diagnosis_jobs (ticket_id, created_at DESC);
+CREATE INDEX idx_jobs_status_lease ON diagnosis_jobs (status, lease_until);
+```
+
+### 4.4 `job_steps`（Agent 工具调用审计表）
+* 状态枚举：`0 = SUCCESS`，`1 = FAILED`
+* **安全约束**：禁止写入任何 `api_key`、`Authorization` Header 或敏感凭证。
+
+```sql
+CREATE TABLE job_steps (
+    id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    job_id       BIGINT NOT NULL REFERENCES diagnosis_jobs(id),
+    attempt_no   INT NOT NULL,
+    step_no      INT NOT NULL,
+    tool_name    VARCHAR(64) NOT NULL,
+    input_json   JSONB NOT NULL,
+    output_json  JSONB NOT NULL,
+    status       SMALLINT NOT NULL CHECK (status IN (0,1)),
+    duration_ms  INT NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT uk_job_steps_unique UNIQUE (job_id, attempt_no, step_no)
+);
+```
+
+### 4.5 `outbox_events`（可靠事件发布表）
+* 状态枚举：`0 = PENDING`，`1 = SENT`（故障持续退避，不静默丢弃）
+
+```sql
+CREATE TABLE outbox_events (
+    id                BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    job_id            BIGINT NOT NULL REFERENCES diagnosis_jobs(id),
+    payload           JSONB NOT NULL,
+    status            SMALLINT NOT NULL DEFAULT 0 CHECK (status IN (0,1)),
+    available_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    publish_attempts  INT NOT NULL DEFAULT 0,
+    last_error        TEXT,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    sent_at           TIMESTAMPTZ
+);
+
+CREATE INDEX idx_outbox_publish ON outbox_events (status, available_at, id);
+```
+
+---
+
+## 五、核心并发与数据一致性契约（开发必守）
+
+### 5.1 幂等提交 + Transactional Outbox
+
+- 校验身份、工单归属、参数及 Idempotency-Key 请求头；使用固定类型请求体规范化计算 SHA256(ticket_id + ":" + canonical_request_body)。
+- 使用 READ COMMITTED 事务，锁定当前用户工单行并读取快照。已关闭工单禁止新建诊断，但同请求幂等重放仍可返回已有任务。
+- 原子插入任务，唯一索引是并发正确性的最终保障。
+
+```sql
+INSERT INTO diagnosis_jobs (ticket_id, user_id, idempotency_key, request_hash, ticket_snapshot)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (user_id, idempotency_key) DO NOTHING
+RETURNING id;
+```
+
+- 返回 ID：若工单已关闭则回滚并返回 409；否则同事务插入 Outbox 事件，payload = {"job_id": id, "expected_attempt": 0}。OPEN 工单转 IN_PROGRESS，提交后才返回 202。
+- 无返回 ID：结束事务，在新查询中按 user_id 与 key 查已有记录，hash 一致则返回已有 ID，hash 不一致返回 409。不允许先 SELECT 再无约束 INSERT。
+- 任务使用提交时工单快照；编辑工单不会改变已创建任务的诊断输入。
+
+### 5.2 Outbox Publisher（单实例）
+
+每 2–5 秒查询 PENDING 且 available_at <= NOW() 的事件，按 id 排序取 50 条。一次仅一个 in-flight publish。MQ 使用 durable queue、persistent message、mandatory publish 以及 Publisher Confirm；必须处理不可路由 basic.return、Nack、连接断开与确认超时。只有成功路由且确认后才更新状态 SENT；网络操作不放在长 DB 事务中。
+发布失败持续指数退避（上限 60 秒），超过 10 次记录告警日志，不能静默标 DEAD 使任务永久 PENDING；连接恢复后继续发布。确认成功但 DB 更新失败可能重复投递，属 at-least-once 契约。v0.1 只运行一个 Publisher，不实现多实例扫表。
+
+### 5.3 Worker 原子抢占与防僵尸覆盖
+
+消息必须包含 job_id 和 expected_attempt（调度时已完成的尝试次数）。初次为 0，重试使用上一次 attempt，防止旧消息提前触发延迟重试。Consumer manual ack，有限 prefetch 与并发（默认 2）。
+
+```sql
+UPDATE diagnosis_jobs
+SET status = 1, attempt = attempt + 1, run_token = $1,
+    lease_until = NOW() + INTERVAL '60 seconds', updated_at = NOW()
+WHERE id = $2 AND status = 0 AND attempt = $3 AND attempt < max_attempts
+RETURNING ticket_id, user_id, attempt, max_attempts, ticket_snapshot;
+```
+
+- pgx.ErrNoRows 表示旧消息/已抢占/终态，Ack；数据库错误应 Nack/requeue 或断开等待重新投递，不得误 Ack。格式错误消息记录脱敏错误并拒绝。
+- Agent 执行 context 总超时 45s，小于 60s 租约，所有外部调用遵守 context。最终更新必须同时验证状态、run_token 和租约未过期。
+```sql
+UPDATE diagnosis_jobs
+SET status = 2, result = $1, error_message = NULL,
+    run_token = NULL, lease_until = NULL, updated_at = NOW()
+WHERE id = $2 AND status = 1 AND run_token = $3 AND lease_until > NOW();
+```
+- 成功且 RowsAffected=1：提交后 best-effort 写缓存，再 Ack。缓存失败不影响任务。数据库失败不 Ack；条件更新为 0 行且查询成功说明已失去所有权，可 Ack 旧消息。
+- 可重试错误（网络、5xx、超时）且 attempt < max_attempts：同事务按相同状态、token、租约条件重置 PENDING，清空 token/lease，更新 updated_at；仅更新 1 行才插入 Outbox，payload.expected_attempt = 本次 attempt，available_at 延迟 5s / 30s。提交后 Ack。
+- 不可重试或达到上限：按相同条件更新 FAILED，清空 token/lease，记录脱敏错误及 updated_at，提交后 Ack。
+- 所有执行记录写入也要校验当前状态、token、租约（短事务锁定任务行，校验后插入），防止旧执行者污染审计。不得宣称模型调用 exactly-once；异常重试可能重复调用和计费。
+
+### 5.4 Lease Reaper
+
+每 15s 扫描 status=RUNNING AND lease_until <= NOW()，取 id、attempt、max_attempts、run_token，最多 50 条。用 id + status + 原 run_token + 过期租约条件更新；可重试时清空运行令牌与租约、重置 PENDING，同一事务且更新恰好 1 行才插入 Outbox（expected_attempt = 当前 attempt）。已达上限则同条件置 FAILED 并清空运行字段，记录错误。所有变更更新 updated_at。
+
+### 5.5 Redis 缓存与降级
+
+- 先从 PG 校验任务归属与 SUCCEEDED，再读取 Redis 报告缓存；终态报告不可变，TTL 1h，缓存异常回源 PG，运行状态直查数据库。
+- 普通接口按用户固定窗口限流（Redis Lua 原子 INCR + EXPIRE），故障降级为带键数量上限的单机内存限流。
+- POST diagnose 使用用户与全局频率配额，例如每分钟 3/10 次，可配置；Redis 不可用 fail-closed 503。Worker 默认并发 2，模型执行次数、步数与输出 token 有预算。频率限制不等于跨实例严格并发/金额额度。
+
+---
+
+## 六、Agent Loop 与 Tool Calling 设计
+
+### 6.1 核心约束
+* 单次诊断最大步数：`MaxSteps = 6`
+* 单次诊断总超时：`45s`（单次 LLM 请求超时 `15s`，单次 Tool 调用超时 `5s`）
+* **只读安全原则**：所有工具均为只读操作，严禁执行 Shell、修改线上配置或写数据库业务状态。
+* 每执行一步 Tool，在校验当前执行凭证与租约后写入 `job_steps`（记录 `attempt_no`, `step_no`, `tool_name`, `input_json`, `output_json`, `status`, `duration_ms`）。
+
+### 6.2 三个内置工具（Tool Registry 白名单）
+1. `get_ticket(ticket_id)`：读取当前任务固定的工单快照，ticket_id 只能是 job.ticket_id，强制归属校验。
+2. `query_service_metrics(service_name, window)`：返回目标服务的 QPS、P95/P99 延迟、5xx 错误率、资源水位。
+   * **默认模式**：内置轻量可控的故障时序生成器/预设数据集（如 `gateway-api` 高 504、`inference-worker` 显存打满排队等场景），确保离线随时一键演示。
+   * **可选模式**：通过配置项切换为查询真实 Prometheus HTTP API（增强项，不阻塞 MVP）。报告明确标记 fixture/live，模拟数据不得冒充真实指标。
+3. `get_runbook(service_name)`：由服务白名单映射到内置手册；禁止任意文件路径、URL、PromQL，由服务端构造固定查询。
+
+### 6.3 模型执行边界
+
+模型 base URL、名称、密钥使用配置；真实模型需验证 Chat Completions 工具调用兼容性。默认 Mock 可复现工程流程，真实模型演示单独评估。工具名、参数、结果大小、服务归属全校验，工单与模型输出均不可信；严禁执行任意指令。最多 6 次工具调用（并行调用分别计数）、最多 7 次模型请求，设置输出 token 上限和总超时；未知工具拒绝。报告使用 JSON schema/结构体验证，证据引用实际 step 编号；证据不足标记不确定。
+
+### 6.4 结构化输出格式（存为 `diagnosis_jobs.result`）
+```json
+{
+  "summary": "一句话故障总结",
+  "suspected_root_cause": "最可能的根因判断",
+  "evidence": [{"step_no": 2, "detail": "指标或手册依据 1"}],
+  "recommended_actions": ["人工排查/处理建议 1", "建议 2"],
+  "needs_human_confirmation": true
+}
+```
+
+---
+
+## 七、REST API 契约（8 个核心接口）
+
+所有接口均需 Header：`X-API-Key: <key>`（映射为 `ctx.UserID`）。所有单资源查询/修改必须校验 `user_id` 归属，无效密钥 401、越权资源统一 404、非法状态流转 409、限流 429，输入长度限制。PATCH 仅允许 OPEN → IN_PROGRESS → RESOLVED 或同状态重放。禁止删除，保留审计；limit 默认 20 最大 100，offset 非负，按 created_at DESC, id DESC 排序。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/api/v1/tickets` | 创建工单 |
+| `GET` | `/api/v1/tickets` | 分页查询当前用户工单（支持 `status`, `limit`, `offset`） |
+| `GET` | `/api/v1/tickets/:id` | 获取工单详情 |
+| `PATCH` | `/api/v1/tickets/:id` | 更新工单（如人工确认关闭 `status=2`） |
+| `POST` | `/api/v1/tickets/:id/diagnose` | 发起异步诊断（Header 必传 `Idempotency-Key`），返回 `202` |
+| `GET` | `/api/v1/jobs/:id` | 查询任务状态（`PENDING` / `RUNNING` / `SUCCEEDED` / `FAILED`） |
+| `GET` | `/api/v1/jobs/:id/steps` | 查询 Agent 工具调用审计步骤 |
+| `GET` | `/api/v1/jobs/:id/report` | 获取最终诊断报告（先校验归属；未成功返回 409） |
+
+---
+
+## 八、验收标准（核心验收自动化测试）
+
+项目交付前，以下核心测试必须稳定通过（通过 MockLLMClient 控制异常与成功结果）：
+
+1. **请求幂等与冲突校验**：同一用户带相同 `Idempotency-Key` 连续提交两次相同请求，只生成 1 条 `diagnosis_jobs`；带相同 Key 但修改参数，返回 `409 Conflict`。
+2. **MQ 重复投递防护**：向 RabbitMQ 人工连续推送同一 `job_id + expected_attempt` 消息两次，最终只执行 1 次成功写入，不发生同轮重复计步或结果覆盖；另验证旧消息无法提前触发下一轮。
+3. **LLM 超时自动重试**：Mock LLM 前两次返回超时错误、第三次返回正常诊断结果，验证任务经过退避重试后最终进入 `SUCCEEDED`，且 `attempt = 3`。
+4. **Worker 崩溃租约恢复**：Mock 抢占后将 `lease_until` 设为过去时间模拟 Worker 失联，验证 Reaper 扫描后重置任务并重新投递，最终由新 Worker 成功完成（且旧 `run_token` 无法回写覆盖）。
+5. **越权访问拦截**：用户 B 使用自己的 `API Key` 访问或触发用户 A 的工单/任务/报告接口，全部返回 404，包括已缓存报告。
+6. **发布与缓存故障**：模拟 MQ 不可用后恢复，Outbox 最终再次发布；确认丢失后的重复投递；Redis 故障时报告仍可读取，高成本新任务返回 503。
+7. **真实模型演示**：至少一次真实模型工具调用成功；覆盖正常、过载、超时、证据不足，不冒充线上效果。
+
+---
+
+## 九、两周开发排期（严格按天推进）
+
+* **Day 1–3**：初始化仓库、Docker Compose（PG + Redis + MQ）、`golang-migrate` 建 5 张表、完成鉴权与工单 CRUD + 分页。
+* **Day 4–6**：实现幂等提交 + Transactional Outbox + Publisher + RabbitMQ Consumer 原子抢占 + Redis 限流与缓存降级。
+* **Day 7–9**：实现 `LLMClient`（OpenAI + Mock）、3 个只读 Tool、`Agent Loop`、写入 `job_steps` 与报告生成，**第 9 天必须全链路跑通**。
+* **Day 10–11**：实现 `Lease Reaper` 崩溃恢复、退避重试、写完核心验收测试并跑通。
+* **Day 12–14**：补齐压测记录、编写清晰的 `README.md`、录制 2 分钟一键演示视频/GIF、同步更新简历投递。
+
+---
+
+## 十、AI 开发与版本维护规则
+
+- 先读根目录 AGENTS.md 及 docs/SPEC.md。README 仅记录实际已实现功能；本规格不是完成报告。
+- 每阶段逐步实现与提交，先迁移、API，再异步任务，再 Agent；不一次生成全部模块。
+- 使用环境变量与 .env.example；真实 .env、API Key、Authorization Header、真实业务数据不得入库。端口默认绑定 localhost。
+- 每阶段执行测试；未验证明确标注；提交前 go test ./...、go test -race ./...、集成测试、go vet，条件允许运行 govulncheck。
+- 先修改规格再变更设计；不得新增技术栈。v0.1 仅支持单 Worker 进程（有限并发 Consumer、单 Publisher、单 Reaper），多实例不是验收目标。
+- 进度不及预期时砍前端、实时 Prometheus 与非核心扩展，不砍归属校验、幂等、确认、恢复和测试。

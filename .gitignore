@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+bin/
+*.test
+coverage.out
+
+.aws/
+.codex/
+.agents/

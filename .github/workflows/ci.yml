@@ -1,0 +1,60 @@
+name: CI and delivery
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Verify modules, formatting and Go code
+        run: |
+          go mod tidy -diff
+          go mod verify
+          test -z "$(gofmt -l cmd internal)"
+          make check
+      - name: Start dependencies and test migration replay
+        run: |
+          make env
+          docker compose config --quiet
+          make init
+          make migrate
+          make integration
+          docker compose exec -T redis redis-cli ping | grep -qx PONG
+          docker compose exec -T rabbitmq rabbitmq-diagnostics -q check_running
+      - name: Test rollback and reapply on the disposable runner
+        run: |
+          make rollback
+          make migrate
+      - name: Remove test environment
+        if: always()
+        run: if [ -f .env ]; then docker compose down --volumes; fi
+      - name: Package Linux amd64 migration tool
+        if: github.ref == 'refs/heads/main'
+        run: make package
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: opsdesk-migrate-linux-amd64-${{ github.sha }}
+          path: bin/*.tar.gz*
+          if-no-files-found: error
+          retention-days: 14
