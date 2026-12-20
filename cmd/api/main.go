@@ -1,0 +1,74 @@
+package main
+
+import (
+	"context"
+
+	"log/slog"
+	"net/http"
+	"os"
+
+	"github.com/gin-gonic/gin"
+
+	"opsdesk-agent/internal/config"
+	"opsdesk-agent/internal/db"
+	"opsdesk-agent/internal/handler"
+	"opsdesk-agent/internal/middleware"
+	"opsdesk-agent/internal/repo"
+	"opsdesk-agent/internal/service"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("API server failed", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	ctx := context.Background()
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+
+	pool, err := db.NewPool(ctx, cfg.DatabaseURL())
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	ticketRepo := repo.NewTicketRepo(pool)
+	ticketSvc := service.NewTicketService(ticketRepo)
+	ticketHandler := handler.NewTicketHandler(ticketSvc)
+
+	r := gin.New()
+	r.Use(gin.Recovery(), gin.Logger())
+
+	r.GET("/healthz", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
+
+	v1 := r.Group("/api/v1", middleware.Auth(func(ctx context.Context, apiKeyHash string) (int64, error) {
+		var userID int64
+		err := pool.QueryRow(ctx,
+			"SELECT id FROM users WHERE api_key_hash = $1",
+			apiKeyHash,
+		).Scan(&userID)
+		return userID, err
+	}))
+	v1.GET("/whoami", func(c *gin.Context) {
+		userID, ok := middleware.UserID(c)
+		if !ok {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"user_id": userID})
+	})
+	v1.POST("/tickets", ticketHandler.Create)
+	v1.GET("/tickets", ticketHandler.List)
+	v1.GET("/tickets/:id", ticketHandler.GetByID)
+	v1.PATCH("/tickets/:id", ticketHandler.UpdateStatus)
+
+	return r.Run(cfg.HTTPAddr)
+}
