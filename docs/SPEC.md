@@ -96,13 +96,15 @@ updated: 2026-12-17
 ### 建议目录结构
 ```text
 opsdesk-agent/
+├── db/
+│   ├── migrations/               # golang-migrate SQL 迁移文件
+│   └── migrations_test.sql       # 迁移校验 SQL
 ├── cmd/
 │   ├── api/main.go               # HTTP 服务入口
 │   └── worker/main.go            # Outbox Publisher + Consumer + Lease Reaper 入口
 ├── internal/
 │   ├── config/                   # 环境变量配置加载
 │   ├── db/
-│   │   ├── migrations/           # golang-migrate SQL 迁移文件
 │   │   └── postgres.go           # pgxpool 初始化与事务辅助
 │   ├── middleware/               # Auth (API Key), RateLimit, RequestID, Recovery
 │   ├── handler/                  # Gin HTTP Handlers (tickets, jobs)

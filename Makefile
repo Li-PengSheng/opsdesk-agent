@@ -1,4 +1,4 @@
-.PHONY: init env up down migrate rollback check
+.PHONY: init env up down migrate rollback seed api check integration package
 GO ?= go
 
 init: up
@@ -7,7 +7,8 @@ init: up
 env:
 	@set -eu; if [ ! -e .env ]; then umask 077; set -C; \
 		pg=$$(openssl rand -hex 24); mq=$$(openssl rand -hex 24); \
-		printf 'POSTGRES_PASSWORD=%s\nRABBITMQ_DEFAULT_PASS=%s\n' "$$pg" "$$mq" > .env; fi
+		alice=$$(openssl rand -hex 24); bob=$$(openssl rand -hex 24); \
+		printf 'POSTGRES_PASSWORD=%s\nRABBITMQ_DEFAULT_PASS=%s\nSEED_API_KEY_ALICE=%s\nSEED_API_KEY_BOB=%s\n' "$$pg" "$$mq" "$$alice" "$$bob" > .env; fi
 
 up: env
 	docker compose up -d --wait
@@ -18,22 +19,26 @@ down:
 migrate rollback:
 	@set -a; . ./.env && $(GO) run ./cmd/migrate $(if $(filter migrate,$@),up,down)
 
+seed:
+	@set -a; . ./.env && $(GO) run ./cmd/seed
+
+api:
+	@set -a; . ./.env && $(GO) run ./cmd/api
+
 check:
 	$(GO) test ./...
 	$(GO) test -race ./...
 	$(GO) vet ./...
 
-.PHONY: integration
 integration:
-	cat internal/db/migrations/000001_init.up.sql internal/db/migrations_test.sql \
-		internal/db/migrations/000001_init.down.sql | \
+	cat db/migrations/000001_init.up.sql db/migrations_test.sql \
+		db/migrations/000001_init.down.sql | \
 		docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U opsdesk \
 		-c 'BEGIN; CREATE SCHEMA migration_test; SET LOCAL search_path = migration_test' \
 		-f - -c 'DROP SCHEMA migration_test RESTRICT; ROLLBACK'
 
-.PHONY: package
 package:
 	mkdir -p bin
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -o bin/migrate ./cmd/migrate
-	tar -czf bin/opsdesk-migrate.tar.gz internal/db/migrations -C bin migrate
+	tar -czf bin/opsdesk-migrate.tar.gz db/migrations -C bin migrate
 	cd bin && sha256sum opsdesk-migrate.tar.gz > opsdesk-migrate.tar.gz.sha256

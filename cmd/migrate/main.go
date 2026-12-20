@@ -21,7 +21,7 @@ func main() {
 	if err := os.Setenv("PGPASSWORD", password); err != nil {
 		log.Fatal("cannot configure PostgreSQL")
 	}
-	m, err := migrate.New("file://internal/db/migrations", "pgx5://opsdesk@127.0.0.1:5432/opsdesk?sslmode=disable")
+	m, err := migrate.New("file://db/migrations", "pgx5://opsdesk@127.0.0.1:5432/opsdesk?sslmode=disable")
 	if err != nil {
 		log.Fatal("cannot open local migration source or database: ", err)
 	}
