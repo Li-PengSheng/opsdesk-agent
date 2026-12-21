@@ -29,11 +29,11 @@ func writeServiceError(c *gin.Context, err error) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 		return
 	}
-	if errors.Is(err, service.ErrInvalidStatus) {
+	if errors.Is(err, service.ErrInvalidStatus) || errors.Is(err, service.ErrIdempotencyConflict) {
 		c.JSON(http.StatusConflict, gin.H{"error": "conflict"})
 		return
 	}
-	slog.Error("ticket service request failed", "err", err)
+	slog.Error("service request failed", "err", err)
 	c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
 }
 

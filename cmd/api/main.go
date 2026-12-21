@@ -42,6 +42,10 @@ func run() error {
 	ticketSvc := service.NewTicketService(ticketRepo)
 	ticketHandler := handler.NewTicketHandler(ticketSvc)
 
+	jobRepo := repo.NewJobRepo(pool)
+	jobSvc := service.NewJobService(pool, ticketRepo, jobRepo)
+	jobHandler := handler.NewJobHandler(jobSvc)
+
 	r := gin.New()
 	r.Use(gin.Recovery(), gin.Logger())
 
@@ -69,6 +73,7 @@ func run() error {
 	v1.GET("/tickets", ticketHandler.List)
 	v1.GET("/tickets/:id", ticketHandler.GetByID)
 	v1.PATCH("/tickets/:id", ticketHandler.UpdateStatus)
+	v1.POST("/tickets/:id/diagnose", jobHandler.SubmitDiagnosis)
 
 	return r.Run(cfg.HTTPAddr)
 }

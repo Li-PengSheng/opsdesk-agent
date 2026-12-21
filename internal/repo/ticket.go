@@ -88,3 +88,29 @@ func (r *TicketRepo) UpdateStatus(ctx context.Context, userID, ticketID int64, s
 	row := r.pool.QueryRow(ctx, query, status, userID, ticketID)
 	return scanTicket(row)
 }
+
+func (r *TicketRepo) GetByIDForUpdate(
+	ctx context.Context,
+	tx pgx.Tx,
+	userID, ticketID int64,
+) (Ticket, error) {
+	query := `SELECT ` + ticketColumns + `
+        FROM tickets
+        WHERE id = $1 AND user_id = $2
+        FOR UPDATE`
+
+	row := tx.QueryRow(ctx, query, ticketID, userID)
+	return scanTicket(row)
+}
+
+func (r *TicketRepo) UpdateStatusTx(ctx context.Context, tx pgx.Tx, userID, ticketID int64, status int16) error {
+	query := `UPDATE tickets SET status = $1, updated_at = NOW() WHERE user_id = $2 AND id = $3`
+	tag, err := tx.Exec(ctx, query, status, userID, ticketID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
+}
