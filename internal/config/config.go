@@ -7,6 +7,8 @@ import (
 	"os"
 )
 
+// Config holds process settings loaded from the environment. Password fields are
+// excluded from JSON serialization to avoid exposing credentials.
 type Config struct {
 	HTTPAddr   string `json:"http_addr"`
 	DBHost     string `json:"db_host"`

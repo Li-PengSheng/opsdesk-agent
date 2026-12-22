@@ -12,19 +12,26 @@ import (
 )
 
 var (
-	ErrInvalidInput  = errors.New("invalid input")
-	ErrNotFound      = errors.New("ticket not found")
+	// ErrInvalidInput indicates that a ticket field or query parameter failed validation.
+	ErrInvalidInput = errors.New("invalid input")
+	// ErrNotFound indicates that the ticket is missing or is not owned by the caller.
+	ErrNotFound = errors.New("ticket not found")
+	// ErrInvalidStatus indicates that a requested status transition is not permitted.
 	ErrInvalidStatus = errors.New("invalid status transition")
 )
 
+// TicketService validates ticket operations and enforces the allowed status transitions.
 type TicketService struct {
 	repo *repo.TicketRepo
 }
 
+// NewTicketService returns a service backed by r.
 func NewTicketService(r *repo.TicketRepo) *TicketService {
 	return &TicketService{repo: r}
 }
 
+// Create normalizes text before persistence and counts Unicode code points, not UTF-8 bytes,
+// so limits behave as users expect for non-ASCII titles and service names.
 func (s *TicketService) Create(ctx context.Context, userID int64, title, description, serviceName string, priority int16) (repo.Ticket, error) {
 	title = strings.TrimSpace(title)
 	if title == "" || utf8.RuneCountInString(title) > 200 {
@@ -50,6 +57,7 @@ func (s *TicketService) Create(ctx context.Context, userID int64, title, descrip
 	return ticket, nil
 }
 
+// GetByID returns a ticket owned by userID, mapping an absent or foreign ticket to ErrNotFound.
 func (s *TicketService) GetByID(ctx context.Context, userID, ticketID int64) (repo.Ticket, error) {
 	ticket, err := s.repo.GetByID(ctx, userID, ticketID)
 	if err != nil {
@@ -61,6 +69,7 @@ func (s *TicketService) GetByID(ctx context.Context, userID, ticketID int64) (re
 	return ticket, nil
 }
 
+// List validates query values and applies the API default page size before reaching the repository.
 func (s *TicketService) List(ctx context.Context, userID int64, status *int16, limit, offset int) ([]repo.Ticket, error) {
 	if status != nil && (*status < repo.TicketStatusOpen || *status > repo.TicketStatusResolved) {
 		return nil, ErrInvalidInput
@@ -81,6 +90,7 @@ func (s *TicketService) List(ctx context.Context, userID int64, status *int16, l
 	return tickets, nil
 }
 
+// UpdateStatus permits only a same-state replay or one forward transition (OPEN -> IN_PROGRESS -> RESOLVED).
 func (s *TicketService) UpdateStatus(ctx context.Context, userID, ticketID int64, nextStatus int16) (repo.Ticket, error) {
 	if nextStatus < repo.TicketStatusOpen || nextStatus > repo.TicketStatusResolved {
 		return repo.Ticket{}, ErrInvalidInput
@@ -91,6 +101,7 @@ func (s *TicketService) UpdateStatus(ctx context.Context, userID, ticketID int64
 		return repo.Ticket{}, err
 	}
 	if nextStatus == current.Status {
+		// A replay is a no-op: do not issue UPDATE or change updated_at.
 		return current, nil
 	}
 	if nextStatus != current.Status+1 {

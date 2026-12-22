@@ -17,6 +17,7 @@ import (
 	"github.com/rabbitmq/amqp091-go"
 )
 
+// JobConsumer receives diagnosis messages, claims jobs, and delegates execution.
 type JobConsumer struct {
 	jobs        *repo.JobRepo
 	mqURL       string
@@ -30,6 +31,7 @@ var (
 	errInvalidExpectedAttempt = errors.New("invalid expected_attempt")
 )
 
+// JobExecutor runs a claimed job and returns its serialized result or an execution error.
 type JobExecutor func(ctx context.Context, job repo.ClaimedJob) ([]byte, error)
 
 type diagnosisMessage struct {
@@ -37,6 +39,7 @@ type diagnosisMessage struct {
 	ExpectedAttempt *int32 `json:"expected_attempt"`
 }
 
+// NewJobConsumer returns a consumer using the given queue and executor; non-positive concurrency defaults to 2.
 func NewJobConsumer(jobs *repo.JobRepo, mqURL, queueName string, concurrency int, exec JobExecutor) *JobConsumer {
 	if concurrency <= 0 {
 		concurrency = 2

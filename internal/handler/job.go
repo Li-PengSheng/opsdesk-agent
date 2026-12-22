@@ -11,13 +11,18 @@ import (
 	"opsdesk-agent/internal/service"
 )
 
+// JobHandler translates diagnosis-job HTTP requests into service calls and responses.
 type JobHandler struct {
 	svc *service.JobService
 }
 
+// NewJobHandler returns a handler backed by svc.
 func NewJobHandler(svc *service.JobService) *JobHandler {
 	return &JobHandler{svc: svc}
 }
+
+// SubmitDiagnosis validates transport-level inputs and returns only the public job fields;
+// request hashes and ticket snapshots remain internal to the persistence model.
 func (h *JobHandler) SubmitDiagnosis(c *gin.Context) {
 	userID, ok := middleware.UserID(c)
 	if !ok {
@@ -36,6 +41,7 @@ func (h *JobHandler) SubmitDiagnosis(c *gin.Context) {
 		return
 	}
 
+	// This version has no diagnosis options; a stable empty JSON object is the canonical request body.
 	job, err := h.svc.SubmitDiagnosis(c.Request.Context(), userID, ticketID, key, []byte("{}"))
 	if err != nil {
 		writeServiceError(c, err)

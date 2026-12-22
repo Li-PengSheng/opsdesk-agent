@@ -49,10 +49,12 @@ func run() error {
 	r := gin.New()
 	r.Use(gin.Recovery(), gin.Logger())
 
+	// Liveness is intentionally public; every /api/v1 route is grouped behind API-key auth below.
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 
+	// Resolve only the key hash, never the raw header value, and apply auth uniformly to v1 routes.
 	v1 := r.Group("/api/v1", middleware.Auth(func(ctx context.Context, apiKeyHash string) (int64, error) {
 		var userID int64
 		err := pool.QueryRow(ctx,

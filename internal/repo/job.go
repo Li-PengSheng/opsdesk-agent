@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// Job and outbox status constants map directly to the SMALLINT values stored in PostgreSQL.
 const (
 	JobStatusPending    int16 = 0
 	JobStatusRunning    int16 = 1
@@ -36,6 +37,7 @@ type DiagnosisJob struct {
 	UpdatedAt      time.Time
 }
 
+// ClaimedJob contains the immutable inputs and fencing token returned when a worker claims a job.
 type ClaimedJob struct {
 	ID             int64
 	TicketID       int64
@@ -50,10 +52,12 @@ const jobColumns = `id, ticket_id, user_id, idempotency_key, request_hash, statu
 	attempt, max_attempts, ticket_snapshot, result, error_message,
 	created_at, updated_at`
 
+// JobRepo performs PostgreSQL reads and writes for diagnosis jobs and their outbox events.
 type JobRepo struct {
 	pool *pgxpool.Pool
 }
 
+// NewJobRepo returns a repository that uses pool for database operations.
 func NewJobRepo(pool *pgxpool.Pool) *JobRepo {
 	return &JobRepo{pool: pool}
 }

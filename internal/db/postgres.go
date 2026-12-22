@@ -8,7 +8,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// NewPool parses dsn, creates a PostgreSQL connection pool, and verifies connectivity with a 3s ping.
+// NewPool parses dsn, creates a PostgreSQL pool, and eagerly pings it with a 3s timeout.
+// This makes startup fail fast instead of deferring connection errors to the first request.
 func NewPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
@@ -30,7 +31,9 @@ func NewPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
-// WithTx runs fn inside a transaction, committing on nil error and rolling back otherwise.
+// WithTx commits only when fn succeeds; any callback error leaves the deferred rollback
+// to discard the transaction. Keep fn limited to database work—never hold this transaction
+// open while waiting on network services such as RabbitMQ.
 func WithTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

@@ -23,10 +23,12 @@ type OutboxEvent struct {
 	SentAt          *time.Time
 }
 
+// OutboxRepo reads and updates pending event records used by the publisher.
 type OutboxRepo struct {
 	pool *pgxpool.Pool
 }
 
+// NewOutboxRepo returns a repository that uses pool for database operations.
 func NewOutboxRepo(pool *pgxpool.Pool) *OutboxRepo {
 	return &OutboxRepo{pool: pool}
 }

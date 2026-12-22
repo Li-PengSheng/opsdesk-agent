@@ -18,6 +18,7 @@ func main() {
 	if password == "" {
 		log.Fatal("missing POSTGRES_PASSWORD")
 	}
+	// Keep the password out of the DSN; the pgx migration driver reads PGPASSWORD from the environment.
 	if err := os.Setenv("PGPASSWORD", password); err != nil {
 		log.Fatal("cannot configure PostgreSQL")
 	}

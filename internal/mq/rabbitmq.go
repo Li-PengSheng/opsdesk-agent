@@ -20,6 +20,7 @@ type Publisher struct {
 	publishMu sync.Mutex
 }
 
+// Dial opens an AMQP connection to url; the caller owns and must close it.
 func Dial(url string) (*amqp091.Connection, error) {
 	return amqp091.Dial(url)
 }

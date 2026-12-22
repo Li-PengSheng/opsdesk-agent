@@ -38,6 +38,7 @@ func main() {
 	}
 	defer pool.Close()
 
+	// Store only one-way hashes. The username conflict policy makes reruns safe and never rotates a key.
 	users := []struct {
 		username string
 		apiKey   string
@@ -47,6 +48,7 @@ func main() {
 	}
 
 	for _, u := range users {
+		// The plaintext key is used only in memory for hashing and is never sent to SQL or logs.
 		hash := middleware.HashAPIKey(u.apiKey)
 		_, err := pool.Exec(ctx,
 			`INSERT INTO users (username, api_key_hash) VALUES ($1, $2) ON CONFLICT (username) DO NOTHING`,

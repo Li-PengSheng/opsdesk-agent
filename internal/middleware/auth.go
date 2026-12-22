@@ -23,7 +23,9 @@ func HashAPIKey(apiKey string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Auth verifies the X-API-Key header using lookup and stores the authenticated user ID in context.
+// Auth trims and hashes X-API-Key before lookup, then stores only the resolved user ID in Gin context.
+// Missing and unknown keys share the same 401 response; lookup infrastructure failures return 500.
+// The raw key is never included in a response or log, and every rejection aborts the handler chain.
 func Auth(lookup APIKeyLookup) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		apiKey := strings.TrimSpace(c.GetHeader("X-API-Key"))
@@ -50,7 +52,8 @@ func Auth(lookup APIKeyLookup) gin.HandlerFunc {
 	}
 }
 
-// UserID returns the authenticated user ID stored in the Gin context by Auth.
+// UserID retrieves the identity set by Auth. The bool is false when the route was not protected
+// by Auth or when context state was overwritten with a value of an unexpected type.
 func UserID(c *gin.Context) (int64, bool) {
 	value, exists := c.Get(userIDContextKey)
 	if !exists {

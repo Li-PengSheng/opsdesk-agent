@@ -25,6 +25,8 @@ type OutboxPublisher struct {
 	pub  *mq.Publisher
 }
 
+// NewOutboxPublisher returns a single-instance publisher with its default poll and retry settings.
+// NewOutboxPublisher returns a poller configured with default intervals, batch size, and publish timeout.
 func NewOutboxPublisher(outbox *repo.OutboxRepo, mqURL, queueName string) *OutboxPublisher {
 	return &OutboxPublisher{
 		outbox:         outbox,

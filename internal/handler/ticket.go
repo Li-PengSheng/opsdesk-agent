@@ -12,14 +12,18 @@ import (
 	"opsdesk-agent/internal/service"
 )
 
+// TicketHandler handles HTTP requests for user-owned tickets.
 type TicketHandler struct {
 	svc *service.TicketService
 }
 
+// NewTicketHandler returns a handler backed by svc.
 func NewTicketHandler(svc *service.TicketService) *TicketHandler {
 	return &TicketHandler{svc: svc}
 }
 
+// writeServiceError keeps domain errors mapped consistently across ticket and job handlers;
+// unexpected infrastructure errors are logged internally and never exposed in the response.
 func writeServiceError(c *gin.Context, err error) {
 	if errors.Is(err, service.ErrInvalidInput) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid input"})
@@ -44,6 +48,7 @@ type createTicketRequest struct {
 	Priority    int16  `json:"priority"`
 }
 
+// Create validates and creates a ticket for the authenticated user, returning 201 on success.
 func (h *TicketHandler) Create(c *gin.Context) {
 	userID, ok := middleware.UserID(c)
 	if !ok {
@@ -63,6 +68,7 @@ func (h *TicketHandler) Create(c *gin.Context) {
 	c.JSON(http.StatusCreated, ticket)
 } // POST   /api/v1/tickets        -> 201
 
+// List returns a page of the authenticated user's tickets, optionally filtered by status.
 func (h *TicketHandler) List(c *gin.Context) {
 	userID, ok := middleware.UserID(c)
 	if !ok {
@@ -109,6 +115,8 @@ func (h *TicketHandler) List(c *gin.Context) {
 	c.JSON(http.StatusOK, tickets)
 } // GET    /api/v1/tickets        -> 200
 
+// parseTicketID returns a positive path ID or writes a 400 response; callers should return
+// immediately when ok is false to avoid writing a second response.
 func parseTicketID(c *gin.Context) (int64, bool) {
 	ticketID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || ticketID <= 0 {
@@ -118,6 +126,7 @@ func parseTicketID(c *gin.Context) (int64, bool) {
 	return ticketID, true
 }
 
+// GetByID returns one ticket owned by the authenticated user; missing and foreign tickets share a 404.
 func (h *TicketHandler) GetByID(c *gin.Context) {
 	userID, ok := middleware.UserID(c)
 	if !ok {
@@ -137,10 +146,12 @@ func (h *TicketHandler) GetByID(c *gin.Context) {
 	c.JSON(http.StatusOK, ticket)
 } // GET    /api/v1/tickets/:id    -> 200
 
+// A pointer distinguishes an omitted status from OPEN (0), which is a valid enum value.
 type updateTicketStatusRequest struct {
 	Status *int16 `json:"status"`
 }
 
+// UpdateStatus applies a permitted status transition to an authenticated user's ticket.
 func (h *TicketHandler) UpdateStatus(c *gin.Context) {
 	userID, ok := middleware.UserID(c)
 	if !ok {
