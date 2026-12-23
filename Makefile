@@ -1,4 +1,4 @@
-.PHONY: init env up down migrate rollback seed api check integration package
+.PHONY: init env up down migrate rollback seed api worker check integration acceptance package
 GO ?= go
 
 init: up
@@ -24,6 +24,12 @@ seed:
 
 api:
 	@set -a; . ./.env && $(GO) run ./cmd/api
+
+worker:
+	@set -a; . ./.env && $(GO) run ./cmd/worker
+
+acceptance: up migrate
+	@set -a; . ./.env && $(GO) test -tags=integration -race -count=1 -v ./internal/acceptance
 
 check:
 	$(GO) test ./...

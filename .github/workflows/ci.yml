@@ -41,6 +41,8 @@ jobs:
           make integration
           docker compose exec -T redis redis-cli ping | grep -qx PONG
           docker compose exec -T rabbitmq rabbitmq-diagnostics -q check_running
+          make seed
+          make acceptance
       - name: Test rollback and reapply on the disposable runner
         run: |
           make rollback
