@@ -5,18 +5,25 @@ import (
 	"encoding/json"
 	"time"
 
+	"opsdesk-agent/internal/db"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Job and outbox status constants map directly to the SMALLINT values stored in PostgreSQL.
 const (
-	JobStatusPending    int16 = 0
-	JobStatusRunning    int16 = 1
-	JobStatusSucceeded  int16 = 2
-	JobStatusFailed     int16 = 3
+	// JobStatusPending is a diagnosis job awaiting a worker claim.
+	JobStatusPending int16 = 0
+	// JobStatusRunning is a job currently protected by a run token and lease.
+	JobStatusRunning int16 = 1
+	// JobStatusSucceeded is a job with a persisted result.
+	JobStatusSucceeded int16 = 2
+	// JobStatusFailed is a job that reached a terminal failure state.
+	JobStatusFailed int16 = 3
+	// OutboxStatusPending is an event awaiting publication.
 	OutboxStatusPending int16 = 0
-	OutboxStatusSent    int16 = 1
+	// OutboxStatusSent is an event accepted by the broker and marked sent.
+	OutboxStatusSent int16 = 1
 )
 
 // DiagnosisJob is the persistence model; API handlers should project a response DTO rather than
@@ -46,6 +53,14 @@ type ClaimedJob struct {
 	MaxAttempts    int32
 	RunToken       string
 	TicketSnapshot []byte
+}
+
+// ExpiredJob is the small lease snapshot used by the periodic recovery worker.
+type ExpiredJob struct {
+	ID          int64
+	Attempt     int32
+	MaxAttempts int32
+	RunToken    string
 }
 
 const jobColumns = `id, ticket_id, user_id, idempotency_key, request_hash, status,
@@ -93,6 +108,26 @@ func (r *JobRepo) GetByIdempotencyKey(ctx context.Context, userID int64, idemKey
 	return job, err
 }
 
+// GetByID returns a job only when it belongs to userID; absent and foreign jobs both yield pgx.ErrNoRows.
+func (r *JobRepo) GetByID(ctx context.Context, userID, jobID int64) (DiagnosisJob, error) {
+	var job DiagnosisJob
+	query := `SELECT ` + jobColumns + ` FROM diagnosis_jobs WHERE id = $1 AND user_id = $2`
+	err := r.pool.QueryRow(ctx, query, jobID, userID).Scan(
+		&job.ID, &job.TicketID, &job.UserID, &job.IdempotencyKey, &job.RequestHash,
+		&job.Status, &job.Attempt, &job.MaxAttempts, &job.TicketSnapshot, &job.Result,
+		&job.ErrorMessage, &job.CreatedAt, &job.UpdatedAt,
+	)
+	return job, err
+}
+
+// GetStatusByID checks ownership while selecting only the small status column before report-cache access.
+func (r *JobRepo) GetStatusByID(ctx context.Context, userID, jobID int64) (int16, error) {
+	var status int16
+	query := `SELECT status FROM diagnosis_jobs WHERE id = $1 AND user_id = $2`
+	err := r.pool.QueryRow(ctx, query, jobID, userID).Scan(&status)
+	return status, err
+}
+
 // ClaimJob atomically claims only a pending job at the expected attempt. The status and attempt
 // predicates prevent delayed messages from starting a retry early; no matching row is pgx.ErrNoRows.
 func (r *JobRepo) ClaimJob(ctx context.Context, jobID int64, expectedAttempt int32, runToken string, leaseDuration time.Duration) (ClaimedJob, error) {
@@ -134,6 +169,7 @@ func (r *JobRepo) CompleteJob(ctx context.Context, jobID int64, runToken string,
 }
 
 // FailJob applies the same ownership and lease fence as CompleteJob before recording failure.
+// It returns false, nil when the worker no longer owns a live lease, so stale workers cannot overwrite state.
 func (r *JobRepo) FailJob(ctx context.Context, jobID int64, runToken string, errMsg string) (bool, error) {
 	query := `UPDATE diagnosis_jobs SET
 	status = 3, result = NULL, error_message = $1, run_token = NULL, lease_until = NULL, updated_at = NOW()
@@ -144,4 +180,127 @@ func (r *JobRepo) FailJob(ctx context.Context, jobID int64, runToken string, err
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// RetryJob atomically returns a live owned job to PENDING and schedules its next attempt in Outbox.
+// An ownership/lease miss returns false, nil and never inserts an event.
+func (r *JobRepo) RetryJob(ctx context.Context, jobID int64, runToken string, expectedAttempt int32, delay time.Duration, errMsg string) (bool, error) {
+	updated := false
+	err := db.WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE diagnosis_jobs
+			SET status = 0, run_token = NULL, lease_until = NULL,
+			    error_message = $1, updated_at = NOW()
+			WHERE id = $2 AND status = 1 AND run_token = $3::uuid AND lease_until > NOW()
+		`, errMsg, jobID, runToken)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return nil
+		}
+
+		payload, err := json.Marshal(struct {
+			JobID           int64 `json:"job_id"`
+			ExpectedAttempt int32 `json:"expected_attempt"`
+		}{JobID: jobID, ExpectedAttempt: expectedAttempt})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO outbox_events (job_id, payload, available_at)
+			VALUES ($1, $2, NOW() + ($3 * INTERVAL '1 millisecond'))
+		`, jobID, json.RawMessage(payload), delay.Milliseconds())
+		if err != nil {
+			return err
+		}
+		updated = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return updated, nil
+}
+
+// ListExpiredRunningJobs returns a bounded, ordered snapshot of jobs whose leases have expired.
+func (r *JobRepo) ListExpiredRunningJobs(ctx context.Context, limit int) ([]ExpiredJob, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, attempt, max_attempts, run_token::text
+		FROM diagnosis_jobs
+		WHERE status = 1 AND lease_until <= NOW()
+		ORDER BY lease_until ASC, id ASC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	jobs := make([]ExpiredJob, 0, limit)
+	for rows.Next() {
+		var job ExpiredJob
+		if err := rows.Scan(&job.ID, &job.Attempt, &job.MaxAttempts, &job.RunToken); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return jobs, nil
+}
+
+// ReapExpiredJob fences recovery by the observed run token and expired lease. Retryable jobs
+// and their delayed Outbox event commit atomically; exhausted jobs become terminally FAILED.
+func (r *JobRepo) ReapExpiredJob(ctx context.Context, job ExpiredJob, retryDelay time.Duration) (bool, error) {
+	updated := false
+	err := db.WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		if job.Attempt < job.MaxAttempts {
+			tag, err := tx.Exec(ctx, `
+				UPDATE diagnosis_jobs
+				SET status = 0, run_token = NULL, lease_until = NULL, updated_at = NOW()
+				WHERE id = $1 AND status = 1 AND run_token = $2::uuid AND lease_until <= NOW()
+			`, job.ID, job.RunToken)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return nil
+			}
+
+			payload, err := json.Marshal(struct {
+				JobID           int64 `json:"job_id"`
+				ExpectedAttempt int32 `json:"expected_attempt"`
+			}{JobID: job.ID, ExpectedAttempt: job.Attempt})
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `
+				INSERT INTO outbox_events (job_id, payload, available_at)
+				VALUES ($1, $2, NOW() + ($3 * INTERVAL '1 millisecond'))
+			`, job.ID, json.RawMessage(payload), retryDelay.Milliseconds())
+			if err != nil {
+				return err
+			}
+			updated = true
+			return nil
+		}
+
+		tag, err := tx.Exec(ctx, `
+			UPDATE diagnosis_jobs
+			SET status = 3, run_token = NULL, lease_until = NULL,
+			    error_message = 'worker lease expired', updated_at = NOW()
+			WHERE id = $1 AND status = 1 AND run_token = $2::uuid AND lease_until <= NOW()
+		`, job.ID, job.RunToken)
+		if err != nil {
+			return err
+		}
+		updated = tag.RowsAffected() == 1
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return updated, nil
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"opsdesk-agent/internal/cache"
 	"opsdesk-agent/internal/config"
 	"opsdesk-agent/internal/db"
 	"opsdesk-agent/internal/handler"
@@ -38,12 +39,19 @@ func run() error {
 	}
 	defer pool.Close()
 
+	redisClient := cache.NewClient(cfg.RedisAddr, cfg.RedisPassword)
+	defer redisClient.Close()
+	reportCache := cache.NewReportCache(redisClient)
+	redisLimiter := cache.NewRedisLimiter(redisClient)
+	fallbackLimiter := cache.NewMemoryLimiter(10_000)
+
 	ticketRepo := repo.NewTicketRepo(pool)
 	ticketSvc := service.NewTicketService(ticketRepo)
 	ticketHandler := handler.NewTicketHandler(ticketSvc)
 
 	jobRepo := repo.NewJobRepo(pool)
-	jobSvc := service.NewJobService(pool, ticketRepo, jobRepo)
+	jobStepRepo := repo.NewJobStepRepo(pool)
+	jobSvc := service.NewJobService(pool, ticketRepo, jobRepo, jobStepRepo, reportCache)
 	jobHandler := handler.NewJobHandler(jobSvc)
 
 	r := gin.New()
@@ -63,6 +71,7 @@ func run() error {
 		).Scan(&userID)
 		return userID, err
 	}))
+	v1.Use(middleware.DefaultRateLimit(redisLimiter, fallbackLimiter, cfg.RateLimitDefaultPerMin))
 	v1.GET("/whoami", func(c *gin.Context) {
 		userID, ok := middleware.UserID(c)
 		if !ok {
@@ -75,7 +84,13 @@ func run() error {
 	v1.GET("/tickets", ticketHandler.List)
 	v1.GET("/tickets/:id", ticketHandler.GetByID)
 	v1.PATCH("/tickets/:id", ticketHandler.UpdateStatus)
-	v1.POST("/tickets/:id/diagnose", jobHandler.SubmitDiagnosis)
+	v1.POST("/tickets/:id/diagnose",
+		middleware.DiagnoseRateLimit(redisLimiter, cfg.RateLimitDiagnoseUserPerMin, cfg.RateLimitDiagnoseGlobalPerMin),
+		jobHandler.SubmitDiagnosis,
+	)
+	v1.GET("/jobs/:id", jobHandler.GetByID)
+	v1.GET("/jobs/:id/steps", jobHandler.ListSteps)
+	v1.GET("/jobs/:id/report", jobHandler.GetReport)
 
 	return r.Run(cfg.HTTPAddr)
 }
