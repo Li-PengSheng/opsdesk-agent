@@ -68,7 +68,7 @@ func (o *OutboxRepo) ListPending(ctx context.Context, limit int) ([]OutboxEvent,
 }
 
 // MarkSent is called only after the broker confirms a routable publish; the status predicate
-// prevents overwriting a row that is no longer pending.
+// prevents overwriting a row that is no longer pending. It returns pgx.ErrNoRows when no pending row matches.
 func (o *OutboxRepo) MarkSent(ctx context.Context, id int64) error {
 	query := `UPDATE outbox_events
 	SET status = 1, sent_at = NOW(), last_error = NULL
@@ -87,7 +87,7 @@ func (o *OutboxRepo) MarkSent(ctx context.Context, id int64) error {
 }
 
 // ScheduleRetry increments the persisted failure count and schedules availability using NOW(),
-// keeping retry timing consistent with the database clock used by ListPending.
+// keeping retry timing consistent with ListPending. It returns the new attempt count for alert thresholds.
 func (o *OutboxRepo) ScheduleRetry(ctx context.Context, id int64, delay time.Duration, lastErr string) (int32, error) {
 	query := `UPDATE outbox_events
 	SET publish_attempts = publish_attempts + 1,

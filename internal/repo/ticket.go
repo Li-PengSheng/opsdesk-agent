@@ -8,11 +8,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Ticket status constants map to the SMALLINT values stored in PostgreSQL.
 const (
-	TicketStatusOpen       int16 = 0
+	// TicketStatusOpen is a newly created ticket awaiting work.
+	TicketStatusOpen int16 = 0
+	// TicketStatusInProgress is a ticket with work underway.
 	TicketStatusInProgress int16 = 1
-	TicketStatusResolved   int16 = 2
+	// TicketStatusResolved is a ticket whose work is complete.
+	TicketStatusResolved int16 = 2
 )
 const ticketColumns = `id, user_id, title, description, service_name, priority, status, created_at, updated_at`
 
@@ -95,7 +97,8 @@ func (r *TicketRepo) List(ctx context.Context, userID int64, status *int16, limi
 	return tickets, nil
 }
 
-// UpdateStatus changes a ticket owned by userID and returns pgx.ErrNoRows when no row matches.
+// UpdateStatus changes a ticket owned by userID and returns pgx.ErrNoRows when no row matches,
+// including when the ticket is missing or belongs to another user.
 func (r *TicketRepo) UpdateStatus(ctx context.Context, userID, ticketID int64, status int16) (Ticket, error) {
 	query := `UPDATE tickets SET status = $1, updated_at = NOW() WHERE user_id = $2 AND id = $3 RETURNING ` + ticketColumns
 	row := r.pool.QueryRow(ctx, query, status, userID, ticketID)
