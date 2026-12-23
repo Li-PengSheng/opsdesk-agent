@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
 
+	"opsdesk-agent/internal/agent"
+	"opsdesk-agent/internal/cache"
 	"opsdesk-agent/internal/config"
 	"opsdesk-agent/internal/db"
 	"opsdesk-agent/internal/repo"
@@ -29,6 +32,9 @@ func run() error {
 	if err := cfg.ValidateMQ(); err != nil {
 		return err
 	}
+	if err := cfg.ValidateLLM(); err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -39,6 +45,10 @@ func run() error {
 	}
 	defer pool.Close()
 
+	redisClient := cache.NewClient(cfg.RedisAddr, cfg.RedisPassword)
+	defer redisClient.Close()
+	reportCache := cache.NewReportCache(redisClient)
+
 	mqURL := cfg.RabbitMQURL()
 	outboxPub := service.NewOutboxPublisher(
 		repo.NewOutboxRepo(pool),
@@ -46,26 +56,64 @@ func run() error {
 		cfg.MQQueue,
 	)
 
-	mockExecutor := func(ctx context.Context, _ repo.ClaimedJob) ([]byte, error) {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		default:
-			return []byte(`{"summary":"mock ok","suspected_root_cause":"mock","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`), nil
-		}
+	jobRepo := repo.NewJobRepo(pool)
+	jobStepRepo := repo.NewJobStepRepo(pool)
+	var openAIClient agent.LLMClient
+	if cfg.LLMMode == "openai" {
+		openAIClient = agent.NewOpenAIClient(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, nil)
 	}
+
+	agentExecutor := func(ctx context.Context, job repo.ClaimedJob) ([]byte, error) {
+		registry := agent.NewRegistry(
+			agent.NewGetTicketTool(job.TicketID, job.TicketSnapshot),
+			agent.NewQueryServiceMetricsTool(),
+			agent.NewGetRunbookTool(),
+		)
+
+		var llm agent.LLMClient
+		switch cfg.LLMMode {
+		case "mock":
+			// Demo clients bind to one ticket, so each claimed job gets a fresh instance.
+			llm = agent.NewDemoMockLLMClient(job.TicketID)
+		case "openai":
+			llm = openAIClient
+		default:
+			return nil, errors.New("unsupported LLM_MODE")
+		}
+
+		recorder := func(recordCtx context.Context, rec agent.StepRecord) error {
+			return jobStepRepo.InsertStepFenced(recordCtx, job.ID, job.RunToken, repo.JobStep{
+				AttemptNo:  rec.AttemptNo,
+				StepNo:     rec.StepNo,
+				ToolName:   rec.ToolName,
+				InputJSON:  append([]byte(nil), rec.InputJSON...),
+				OutputJSON: append([]byte(nil), rec.OutputJSON...),
+				Status:     rec.Status,
+				DurationMS: rec.DurationMS,
+			})
+		}
+
+		loop, err := agent.NewLoop(llm, registry, recorder, 1024)
+		if err != nil {
+			return nil, err
+		}
+		return loop.Run(ctx, job.TicketID, job.Attempt)
+	}
+
 	jobConsumer := service.NewJobConsumer(
-		repo.NewJobRepo(pool),
+		jobRepo,
 		mqURL,
 		cfg.MQQueue,
 		2,
-		mockExecutor,
+		agentExecutor,
+		reportCache,
 	)
+	leaseReaper := service.NewLeaseReaper(jobRepo)
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	errorsCh := make(chan error, 2)
+	errorsCh := make(chan error, 3)
 	var workers sync.WaitGroup
 	start := func(name string, runFunc func(context.Context) error) {
 		workers.Add(1)
@@ -83,6 +131,7 @@ func run() error {
 
 	start("outbox publisher", outboxPub.Run)
 	start("job consumer", jobConsumer.Run)
+	start("lease reaper", leaseReaper.Run)
 	workers.Wait()
 	close(errorsCh)
 

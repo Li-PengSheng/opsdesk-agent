@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"opsdesk-agent/internal/agent"
+	"opsdesk-agent/internal/cache"
 	"opsdesk-agent/internal/mq"
 	"opsdesk-agent/internal/repo"
 
@@ -19,11 +21,14 @@ import (
 
 // JobConsumer receives diagnosis messages, claims jobs, and delegates execution.
 type JobConsumer struct {
-	jobs        *repo.JobRepo
-	mqURL       string
-	queueName   string
-	concurrency int
-	exec        JobExecutor
+	jobs            *repo.JobRepo
+	mqURL           string
+	queueName       string
+	concurrency     int
+	exec            JobExecutor
+	reportCache     *cache.ReportCache
+	firstRetryDelay time.Duration
+	laterRetryDelay time.Duration
 }
 
 var (
@@ -40,17 +45,34 @@ type diagnosisMessage struct {
 }
 
 // NewJobConsumer returns a consumer using the given queue and executor; non-positive concurrency defaults to 2.
-func NewJobConsumer(jobs *repo.JobRepo, mqURL, queueName string, concurrency int, exec JobExecutor) *JobConsumer {
+func NewJobConsumer(jobs *repo.JobRepo, mqURL, queueName string, concurrency int, exec JobExecutor, reportCaches ...*cache.ReportCache) *JobConsumer {
 	if concurrency <= 0 {
 		concurrency = 2
 	}
-	return &JobConsumer{
-		jobs:        jobs,
-		mqURL:       mqURL,
-		queueName:   queueName,
-		concurrency: concurrency,
-		exec:        exec,
+	var reportCache *cache.ReportCache
+	if len(reportCaches) > 0 {
+		reportCache = reportCaches[0]
 	}
+	return &JobConsumer{
+		jobs:            jobs,
+		mqURL:           mqURL,
+		queueName:       queueName,
+		concurrency:     concurrency,
+		exec:            exec,
+		reportCache:     reportCache,
+		firstRetryDelay: 5 * time.Second,
+		laterRetryDelay: 30 * time.Second,
+	}
+}
+
+// SetRetryDelays overrides retry backoff before Run starts; both delays must be positive.
+func (c *JobConsumer) SetRetryDelays(first, later time.Duration) error {
+	if first <= 0 || later <= 0 {
+		return errors.New("retry delays must be positive")
+	}
+	c.firstRetryDelay = first
+	c.laterRetryDelay = later
+	return nil
 }
 
 // Run maintains one AMQP consumer session at a time. On shutdown or broker disconnect it
@@ -251,6 +273,32 @@ func (c *JobConsumer) processDelivery(ctx context.Context, d amqp091.Delivery) {
 	}
 
 	if execErr != nil {
+		if errors.Is(execErr, agent.ErrRetryableLLM) && claimed.Attempt < claimed.MaxAttempts {
+			delay := c.laterRetryDelay
+			if claimed.Attempt == 1 {
+				delay = c.firstRetryDelay
+			}
+			_, err := c.jobs.RetryJob(
+				ctx,
+				claimed.ID,
+				claimed.RunToken,
+				claimed.Attempt,
+				delay,
+				execErr.Error(),
+			)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				slog.Error("schedule diagnosis retry failed", "job_id", claimed.ID, "err", err)
+				requeueDelivery(d)
+				return
+			}
+			// A false update means ownership was already lost; no retry event was inserted, so ACK the stale delivery.
+			ackDelivery(d)
+			return
+		}
+
 		_, err := c.jobs.FailJob(ctx, claimed.ID, claimed.RunToken, execErr.Error())
 		if ctx.Err() != nil {
 			return
@@ -265,7 +313,7 @@ func (c *JobConsumer) processDelivery(ctx context.Context, d amqp091.Delivery) {
 		return
 	}
 
-	_, err = c.jobs.CompleteJob(ctx, claimed.ID, claimed.RunToken, result)
+	updated, err := c.jobs.CompleteJob(ctx, claimed.ID, claimed.RunToken, result)
 	if ctx.Err() != nil {
 		return
 	}
@@ -275,8 +323,17 @@ func (c *JobConsumer) processDelivery(ctx context.Context, d amqp091.Delivery) {
 		return
 	}
 
-	// updated=false 代表 lease/token 已失效，旧 worker 不能覆盖结果，
-	// 但这条消息已经不该再执行，仍然 ACK。
+	// Only the worker that still owns the live lease populates the immutable report cache.
+	if updated && c.reportCache != nil {
+		cacheCtx, cancel := context.WithTimeout(ctx, time.Second)
+		cacheErr := c.reportCache.Set(cacheCtx, claimed.ID, result)
+		cancel()
+		if cacheErr != nil {
+			slog.Warn("write completed report cache failed", "job_id", claimed.ID, "err", cacheErr)
+		}
+	}
+
+	// updated=false means the lease/token was lost; this stale delivery is acknowledged but never cached.
 	ackDelivery(d)
 
 }
