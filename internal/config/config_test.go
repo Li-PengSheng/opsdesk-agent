@@ -1,7 +1,9 @@
 package config
 
 import (
+	"encoding/json"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -52,6 +54,92 @@ func TestLoad_MQDefaultsDoNotRequirePassword(t *testing.T) {
 	}
 	if err := cfg.ValidateMQ(); err == nil {
 		t.Fatal("ValidateMQ should fail when RABBITMQ_DEFAULT_PASS is empty")
+	}
+}
+
+func TestLoad_LLMDefaultsToMockWithoutCredentials(t *testing.T) {
+	t.Setenv("POSTGRES_PASSWORD", "test-postgres-password")
+	t.Setenv("LLM_MODE", "")
+	t.Setenv("LLM_BASE_URL", "")
+	t.Setenv("LLM_API_KEY", "")
+	t.Setenv("LLM_MODEL", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.LLMMode != "mock" {
+		t.Fatalf("LLMMode = %q, want mock", cfg.LLMMode)
+	}
+	if err := cfg.ValidateLLM(); err != nil {
+		t.Fatalf("mock ValidateLLM() error = %v", err)
+	}
+}
+
+func TestValidateLLMRequiresOpenAISettings(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  Config
+	}{
+		{name: "base URL", cfg: Config{LLMMode: "openai", LLMAPIKey: "key", LLMModel: "model"}},
+		{name: "API key", cfg: Config{LLMMode: "openai", LLMBaseURL: "https://example.test/v1", LLMModel: "model"}},
+		{name: "model", cfg: Config{LLMMode: "openai", LLMBaseURL: "https://example.test/v1", LLMAPIKey: "key"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.cfg.ValidateLLM(); err == nil {
+				t.Fatal("ValidateLLM() error = nil, want missing-setting error")
+			}
+		})
+	}
+
+	cfg := Config{LLMMode: "openai", LLMBaseURL: "https://example.test/v1", LLMAPIKey: "key", LLMModel: "model"}
+	if err := cfg.ValidateLLM(); err != nil {
+		t.Fatalf("complete OpenAI configuration rejected: %v", err)
+	}
+}
+
+func TestValidateLLMRejectsUnsupportedModeAndHidesAPIKey(t *testing.T) {
+	if err := (Config{LLMMode: "other"}).ValidateLLM(); err == nil {
+		t.Fatal("unsupported mode should fail validation")
+	}
+
+	const apiKey = "secret-test-key"
+	encoded, err := json.Marshal(Config{LLMMode: "openai", LLMAPIKey: apiKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), apiKey) {
+		t.Fatalf("serialized config exposed API key: %s", encoded)
+	}
+}
+
+func TestLoad_RedisAndRateLimitDefaults(t *testing.T) {
+	t.Setenv("POSTGRES_PASSWORD", "test-postgres-password")
+	t.Setenv("REDIS_ADDR", "")
+	t.Setenv("REDIS_PASSWORD", "")
+	t.Setenv("RATE_LIMIT_DEFAULT_PER_MIN", "")
+	t.Setenv("RATE_LIMIT_DIAGNOSE_USER_PER_MIN", "")
+	t.Setenv("RATE_LIMIT_DIAGNOSE_GLOBAL_PER_MIN", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.RedisAddr != "127.0.0.1:6379" || cfg.RedisPassword != "" {
+		t.Errorf("Redis defaults = addr %q, password set %v", cfg.RedisAddr, cfg.RedisPassword != "")
+	}
+	if cfg.RateLimitDefaultPerMin != 60 || cfg.RateLimitDiagnoseUserPerMin != 3 || cfg.RateLimitDiagnoseGlobalPerMin != 10 {
+		t.Errorf("rate limit defaults = %d/%d/%d, want 60/3/10", cfg.RateLimitDefaultPerMin, cfg.RateLimitDiagnoseUserPerMin, cfg.RateLimitDiagnoseGlobalPerMin)
+	}
+
+	cfg.RedisPassword = "redis-secret-test"
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), cfg.RedisPassword) {
+		t.Fatalf("serialized config exposed Redis password: %s", encoded)
 	}
 }
 

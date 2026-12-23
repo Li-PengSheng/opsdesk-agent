@@ -5,22 +5,33 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
+	"strings"
 )
 
 // Config holds process settings loaded from the environment. Password fields are
 // excluded from JSON serialization to avoid exposing credentials.
 type Config struct {
-	HTTPAddr   string `json:"http_addr"`
-	DBHost     string `json:"db_host"`
-	DBPort     string `json:"db_port"`
-	DBUser     string `json:"db_user"`
-	DBName     string `json:"db_name"`
-	DBPassword string `json:"-"` // 防止敏感信息泄漏
-	MQHost     string `json:"mq_host"`
-	MQPort     string `json:"mq_port"`
-	MQUser     string `json:"mq_user"`
-	MQPassword string `json:"-"` // 防止敏感信息泄漏
-	MQQueue    string `json:"mq_queue"`
+	HTTPAddr                      string `json:"http_addr"`
+	DBHost                        string `json:"db_host"`
+	DBPort                        string `json:"db_port"`
+	DBUser                        string `json:"db_user"`
+	DBName                        string `json:"db_name"`
+	DBPassword                    string `json:"-"` // 防止敏感信息泄漏
+	MQHost                        string `json:"mq_host"`
+	MQPort                        string `json:"mq_port"`
+	MQUser                        string `json:"mq_user"`
+	MQPassword                    string `json:"-"` // 防止敏感信息泄漏
+	MQQueue                       string `json:"mq_queue"`
+	LLMMode                       string `json:"llm_mode"`
+	LLMBaseURL                    string `json:"llm_base_url"`
+	LLMAPIKey                     string `json:"-"`
+	LLMModel                      string `json:"llm_model"`
+	RedisAddr                     string `json:"redis_addr"`
+	RedisPassword                 string `json:"-"`
+	RateLimitDefaultPerMin        int    `json:"rate_limit_default_per_min"`
+	RateLimitDiagnoseUserPerMin   int    `json:"rate_limit_diagnose_user_per_min"`
+	RateLimitDiagnoseGlobalPerMin int    `json:"rate_limit_diagnose_global_per_min"`
 }
 
 // Load 读取应用配置。数据库密码是 API、seed 等数据库客户端的必需项；
@@ -37,24 +48,84 @@ func Load() (Config, error) {
 	mqUser := envOrDefault("RABBITMQ_DEFAULT_USER", "opsdesk")
 	mqPassword := envOrDefault("RABBITMQ_DEFAULT_PASS", "")
 	mqQueue := envOrDefault("RABBITMQ_QUEUE", "opsdesk.diagnosis.jobs")
+	llmMode := envOrDefault("LLM_MODE", "mock")
+	llmBaseURL := envOrDefault("LLM_BASE_URL", "")
+	llmAPIKey := envOrDefault("LLM_API_KEY", "")
+	llmModel := envOrDefault("LLM_MODEL", "")
+	redisAddr := envOrDefault("REDIS_ADDR", "127.0.0.1:6379")
+	redisPassword := envOrDefault("REDIS_PASSWORD", "")
+	rateLimitDefaultPerMin, err := intEnvOrDefault("RATE_LIMIT_DEFAULT_PER_MIN", 60)
+	if err != nil {
+		return Config{}, err
+	}
+	rateLimitDiagnoseUserPerMin, err := intEnvOrDefault("RATE_LIMIT_DIAGNOSE_USER_PER_MIN", 3)
+	if err != nil {
+		return Config{}, err
+	}
+	rateLimitDiagnoseGlobalPerMin, err := intEnvOrDefault("RATE_LIMIT_DIAGNOSE_GLOBAL_PER_MIN", 10)
+	if err != nil {
+		return Config{}, err
+	}
 
 	if dbPassword == "" {
 		return Config{}, errors.New("missing POSTGRES_PASSWORD")
 	}
 
 	return Config{
-		HTTPAddr:   httpAddr,
-		DBHost:     dbHost,
-		DBPort:     dbPort,
-		DBUser:     dbUser,
-		DBName:     dbName,
-		DBPassword: dbPassword,
-		MQHost:     mqHost,
-		MQPort:     mqPort,
-		MQUser:     mqUser,
-		MQPassword: mqPassword,
-		MQQueue:    mqQueue,
+		HTTPAddr:                      httpAddr,
+		DBHost:                        dbHost,
+		DBPort:                        dbPort,
+		DBUser:                        dbUser,
+		DBName:                        dbName,
+		DBPassword:                    dbPassword,
+		MQHost:                        mqHost,
+		MQPort:                        mqPort,
+		MQUser:                        mqUser,
+		MQPassword:                    mqPassword,
+		MQQueue:                       mqQueue,
+		LLMMode:                       llmMode,
+		LLMBaseURL:                    llmBaseURL,
+		LLMAPIKey:                     llmAPIKey,
+		LLMModel:                      llmModel,
+		RedisAddr:                     redisAddr,
+		RedisPassword:                 redisPassword,
+		RateLimitDefaultPerMin:        rateLimitDefaultPerMin,
+		RateLimitDiagnoseUserPerMin:   rateLimitDiagnoseUserPerMin,
+		RateLimitDiagnoseGlobalPerMin: rateLimitDiagnoseGlobalPerMin,
 	}, nil
+}
+
+// ValidateLLM checks provider selection and requires credentials only for the OpenAI mode.
+func (c Config) ValidateLLM() error {
+	switch c.LLMMode {
+	case "mock":
+		return nil
+	case "openai":
+		if strings.TrimSpace(c.LLMBaseURL) == "" {
+			return errors.New("missing LLM_BASE_URL")
+		}
+		if strings.TrimSpace(c.LLMAPIKey) == "" {
+			return errors.New("missing LLM_API_KEY")
+		}
+		if strings.TrimSpace(c.LLMModel) == "" {
+			return errors.New("missing LLM_MODEL")
+		}
+		return nil
+	default:
+		return errors.New("unsupported LLM_MODE")
+	}
+}
+
+func intEnvOrDefault(envName string, defaultValue int) (int, error) {
+	value := os.Getenv(envName)
+	if value == "" {
+		return defaultValue, nil
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed <= 0 {
+		return 0, errors.New("invalid " + envName + ": expected a positive integer")
+	}
+	return parsed, nil
 }
 
 func envOrDefault(envName, defaultValue string) string {
