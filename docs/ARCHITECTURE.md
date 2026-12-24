@@ -1,0 +1,134 @@
+# OpsDesk 架构与设计地图
+
+> 本文档用于快速建立全局心智模型、查阅关键设计决策（ADR）与定位源码。完整开发约束以 [docs/SPEC.md](SPEC.md) 为准；动态交互演示请直接在浏览器打开 [docs/playground.html](playground.html)。
+
+---
+
+## 1. 一刀切开：两层套在一起的系统
+
+理解 OpsDesk 后半段（M4–M5）最简单的方式，是把它拆成**外层**与**内层**两个系统：
+
+- **外层：可靠的异步任务平台**（API、PG、Outbox、RabbitMQ、JobConsumer、LeaseReaper、Redis）
+  - 只关心：防重复提交、不丢消息、防并发重复抢占、失败延迟重试、崩溃租约恢复、结果缓存与限流。
+- **内层：AI Agent 执行器**（`internal/agent/` + `job_steps`）
+  - 只关心：维护 `messages[]` 对话上下文、把工具 Schema 交给模型、校验并执行白名单工具、落审计步骤、校验最终 JSON 报告。
+
+**两者的主要执行入口**位于 `internal/service/job_consumer.go`（同时通过 `agent.StepRecorder` 回调以及 `agent.ErrRetryableLLM` / `repo.ErrJobLeaseLost` 错误契约完成跨层协作）：
+
+```go
+type JobExecutor func(ctx context.Context, job repo.ClaimedJob) ([]byte, error)
+```
+
+在 `cmd/worker/main.go` 中，两者才被真正组装起来：`JobConsumer` 抢占租约后调用 `c.exec(execCtx, claimed)`，而 `agentExecutor` 负责构造 `Registry`、`LLMClient`、`StepRecorder` 并运行 `agent.Loop.Run`。
+
+---
+
+## 2. 系统全景与一次诊断的生命线
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Client
+    participant API as cmd/api (Gin)
+    participant RD as Redis 8.2
+    participant PG as PostgreSQL 18.7
+    participant PUB as OutboxPublisher
+    participant MQ as RabbitMQ 4.4
+    participant CON as JobConsumer + Agent
+
+    U->>API: POST /api/v1/tickets/:id/diagnose (X-API-Key, Idempotency-Key)
+    API->>PG: Auth 查 users.api_key_hash
+    API->>RD: DefaultRateLimit (60/m) + DiagnoseRateLimit (3/m, 10/m)
+    Note over API,RD: Redis 不可用时 diagnose fail-closed 返回 503
+    API->>PG: READ COMMITTED 事务: 锁工单 -> 插 job -> 插 outbox -> OPEN转IN_PROGRESS
+    API-->>U: 202 Accepted (HTTP 请求至此结束)
+
+    PUB->>PG: 每 2s 扫 PENDING 且 available_at <= NOW() (最多 50 条)
+    PUB->>MQ: mandatory + persistent + Publisher Confirm (单 in-flight)
+    PUB->>PG: 确认后 MarkSent (status=1)
+
+    MQ-->>CON: Manual Ack 投递 {"job_id", "expected_attempt"}
+    CON->>PG: ClaimJob (status=0 AND attempt=expected -> RUNNING, token, 60s租约)
+    CON->>CON: Agent Loop (总超时 45s, 最多 7 次 LLM / 6 次 Tool)
+    CON->>PG: 每步工具调用 InsertStepFenced (锁任务行验 token+租约 -> 写 job_steps)
+    CON->>PG: CompleteJob (验 status=1 + token + lease>NOW -> SUCCEEDED)
+    CON->>RD: 仅 RowsAffected=1 时 best-effort 写报告缓存 (TTL 1h)
+    CON->>MQ: Ack
+
+    U->>API: GET /api/v1/jobs/:id/report
+    API->>RD: DefaultRateLimit (Redis 挂则降级内存限流)
+    API->>PG: GetStatusByID 校验归属(404) + SUCCEEDED(409)
+    API->>RD: 读 opsdesk:report:job:<id> (miss/异常回源 PG)
+    API-->>U: 200 OK (结构化 JSON 报告)
+```
+
+---
+
+## 3. 任务状态机与时间参数总表
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: SubmitDiagnosis (attempt=0)
+    PENDING --> RUNNING: ClaimJob (attempt+1, run_token, lease=60s)
+    RUNNING --> SUCCEEDED: CompleteJob (验 token + lease>NOW)
+    RUNNING --> PENDING: RetryJob (ErrRetryableLLM 且 attempt<max, 5s/30s Outbox)
+    RUNNING --> FAILED: FailJob (不可重试或达上限)
+    RUNNING --> PENDING: LeaseReaper (lease<=NOW 且 attempt<max, 补 Outbox)
+    RUNNING --> FAILED: LeaseReaper (lease<=NOW 且 attempt>=max)
+    SUCCEEDED --> [*]
+    FAILED --> [*]
+```
+
+| 参数 | 值 | 所在代码 | 为什么这样定 |
+|---|---|---|---|
+| 单次 Tool 超时 | `5s` | `internal/agent/loop.go` | 防止单个工具卡死耗尽整轮预算 |
+| 单次 LLM 超时 | `15s` | `internal/agent/loop.go` | 避免上游模型长尾阻塞整个 Worker 槽位 |
+| Agent 总超时 | `45s` | `internal/service/job_consumer.go` | **必须严格小于 60s 租约**，留出 15s 缓冲完成 DB 回写与 Ack |
+| Worker 租约 (`lease_until`) | `60s` | `internal/service/job_consumer.go` | 崩溃失联的判定窗口，配合 `run_token` 防止僵尸覆盖 |
+| Lease Reaper 轮询 | `15s` | `internal/service/lease_reaper.go` | 平衡恢复及时性与 PG 扫表开销（走 `idx_jobs_status_lease`） |
+| 可重试延迟 | `5s` / `30s` | `internal/service/job_consumer.go` / `lease_reaper.go` | 给上游限流/抖动留恢复窗口，统一由 Outbox `available_at` 调度 |
+| 终态报告缓存 TTL | `1h` | `internal/cache/redis.go` | `SUCCEEDED` 报告不可变，适合长 TTL Cache-Aside |
+
+---
+
+## 4. 关键设计决策（ADR 精要）
+
+1. **为什么不用“先 SELECT 再 INSERT”做幂等？**
+   并发下两个相同 `Idempotency-Key` 会同时查到不存在并冲突。改用 `ON CONFLICT (user_id, idempotency_key) DO NOTHING RETURNING id` 由数据库唯一索引仲裁；且**必须先抢插再检查工单是否 `RESOLVED`**，这样工单关闭后，原请求的幂等重放依然能成功返回已有任务。
+2. **为什么引入 Transactional Outbox 而不是提交接口直接发 RabbitMQ？**
+   跨 DB 和 MQ 没有分布式事务。把 `diagnosis_jobs` 和 `outbox_events` 写进同一个 PG 事务，提交后由单实例 `OutboxPublisher` 在事务外发 MQ，收到 Confirm 才标 `SENT`。MQ 宕机时事件留在 PG 持续指数退避（上限 60s，不标 DEAD），恢复后自动补发。
+3. **为什么消息里要同时带 `job_id` 和 `expected_attempt`？**
+   区分三个容易混淆的字段：
+   - `attempt`：数据库里该任务已经开始执行过几次；
+   - `expected_attempt`：这条 MQ 消息是针对哪一轮调度发出的（初发 `0`，第 1 次失败后重试发 `1`）；
+   - `run_token` + `lease_until`：当前正在运行的 Worker 是否仍持有有效所有权。
+   没有 `expected_attempt`，一条延迟到达的旧消息（`0`）可能会把正处于延迟等待期的重试任务提前抢跑。
+4. **为什么连写 `job_steps` 审计表都要加租约栅栏？**
+   如果旧 Worker 卡死超过 60s 被 Reaper 回收并交给了新 Worker，旧 Worker 突然苏醒后继续写 `job_steps` 会污染审计记录并继续烧大模型配额。`InsertStepFenced` 在短事务内锁任务行校验 `status=1 AND run_token=$2 AND lease_until>NOW()`，失败返回 `ErrJobLeaseLost`，`Agent Loop` 立即中止。
+5. **为什么 Redis 故障时“查报告/普通接口”降级放行，而 `POST /diagnose` 返回 `503`？**
+   读操作和普通工单 CRUD 成本低，Redis 挂了回源 PG / 切单机有界 `MemoryLimiter(10_000)` 以**保可用**；`POST /diagnose` 会触发高成本大模型调用，Redis 挂了失去全局配额保护，必须 **fail-closed 返回 `503` 保成本**。且查报告永远先经 PG `GetStatusByID` 验归属，绝不让缓存绕过越权防护。
+6. **Agent 报告校验与人工确认的能力边界是什么？**
+   需要区分三件独立的事：
+   - **结构校验（`parseDiagnosisReport`）**：校验 JSON 合法性、拒绝未知字段与尾部垃圾、校验字段类型与必填项、`evidence[].step_no` 位于 `1..executedSteps` 范围内；可拦截格式损坏和编造不存在的步骤号，但**无法判断模型对工具结果的语义解释是否正确**。
+   - **`needs_human_confirmation` 字段**：Go 仅按 `bool` 类型解码（省略时为零值 `false`），当前后端校验并未强制其必须为 `true`。
+   - **工单业务分离**：诊断任务 `SUCCEEDED` 不会自动关闭工单，最终仍需用户人工核实后通过 `PATCH /api/v1/tickets/:id` 置为 `RESOLVED`。
+   - **重试预算上限**：`MaxLLMCalls=7` / `MaxToolCalls=6` 是**单次 attempt** 的计数预算；若触发可重试错误最多执行 3 次 attempt，理论计数上限为 21 次 LLM / 18 次 Tool（实际受超时与错误路径约束）。
+
+---
+
+## 5. 源码快速导航与对应验证测试
+
+| 想理解的机制 | 核心源码位置 | 对应自动化测试 |
+|---|---|---|
+| API Key 哈希鉴权 | `internal/middleware/auth.go` | `go test -v ./internal/middleware -run TestAuth` |
+| 限流与分级降级 | `internal/middleware/ratelimit.go`, `internal/cache/redis.go` | `go test -v ./internal/middleware ./internal/cache` |
+| 幂等 + Outbox 事务 | `internal/service/job.go`, `internal/repo/job.go` | `TestAcceptance_IdempotencyAndConflict` |
+| MQ Confirm / Outbox 重连 | `internal/mq/rabbitmq.go`, `internal/service/outbox_publisher.go` | `TestAcceptance_MQAndRedisFaultTolerance` |
+| 原子抢占 / 重试 / 缓存回写 | `internal/service/job_consumer.go`, `internal/repo/job.go` | `TestAcceptance_MQDuplicateAndStaleDelivery`, `TestAcceptance_LLMTimeoutAutoRetry` |
+| 租约恢复与防僵尸写入 | `internal/service/lease_reaper.go`, `internal/repo/job_step.go` | `TestAcceptance_WorkerCrashLeaseRecovery` |
+| 3 个只读白名单工具 | `internal/agent/tools.go` | `go test -v ./internal/agent -run 'TestGetTicket\|TestRegistry\|TestQueryService\|TestGetRunbook'` |
+| LLM 协议与错误分级 | `internal/agent/llm.go`, `internal/agent/openai.go` | `go test -v ./internal/agent -run 'TestScripted\|TestOpenAI'` |
+| Agent Loop 与报告校验 | `internal/agent/loop.go` | `go test -v ./internal/agent -run TestLoopRun` |
+| 跨用户 404 越权防护 | `internal/repo/ticket.go`, `internal/service/job.go` | `TestAcceptance_CrossUserAccessDenied` |
+
+运行全部 6 项端到端验收测试：`make acceptance`（基于本地 Docker Compose 的真实 PG、Redis、RabbitMQ 与 Mock LLM）。
