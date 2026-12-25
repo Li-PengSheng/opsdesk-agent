@@ -29,8 +29,9 @@ func TestGetTicketToolRejectsInvalidArguments(t *testing.T) {
 	tool := NewGetTicketTool(42, []byte(`{"id":42}`))
 
 	tests := []struct {
-		name string
-		args string
+		name             string
+		args             string
+		wantGenericError bool
 	}{
 		{
 			name: "different ticket id",
@@ -39,6 +40,11 @@ func TestGetTicketToolRejectsInvalidArguments(t *testing.T) {
 		{
 			name: "unknown field",
 			args: `{"ticket_id":42,"include_private_data":true}`,
+		},
+		{
+			name:             "unknown field with synthetic markers",
+			args:             `{"ticket_id":42,"SYNTH_START_9F2A":"SYNTH_END_7C4E"}`,
+			wantGenericError: true,
 		},
 		{
 			name: "trailing JSON value",
@@ -59,6 +65,9 @@ func TestGetTicketToolRejectsInvalidArguments(t *testing.T) {
 			_, err := tool.Execute(context.Background(), json.RawMessage(tt.args))
 			if !errors.Is(err, ErrInvalidToolArg) {
 				t.Fatalf("Execute() error = %v, want ErrInvalidToolArg", err)
+			}
+			if tt.wantGenericError && err.Error() != ErrInvalidToolArg.Error() {
+				t.Errorf("Execute() error = %q, want generic error %q", err, ErrInvalidToolArg)
 			}
 		})
 	}
@@ -94,6 +103,64 @@ func TestRegistryExecuteUnknownTool(t *testing.T) {
 	_, err := registry.Execute(context.Background(), "missing", json.RawMessage(`{}`))
 	if !errors.Is(err, ErrUnknownTool) {
 		t.Fatalf("Execute() error = %v, want ErrUnknownTool", err)
+	}
+}
+
+type auditedFailureTool struct {
+	err error
+}
+
+func (t auditedFailureTool) Definition() ToolDefinition {
+	return ToolDefinition{Name: "audited-failure"}
+}
+
+func (t auditedFailureTool) Execute(context.Context, json.RawMessage) (json.RawMessage, error) {
+	return nil, t.err
+}
+
+func (t auditedFailureTool) ExecuteAudited(context.Context, json.RawMessage) (json.RawMessage, json.RawMessage, error) {
+	return nil, nil, t.err
+}
+
+func TestRegistryExecuteAuditedAlwaysReturnsValidInputOnToolError(t *testing.T) {
+	args := json.RawMessage(`{"value":"SYNTH_START_9F2A-secret-SYNTH_END_7C4E"}`)
+	tests := []struct {
+		name       string
+		err        error
+		wantReason string
+	}{
+		{name: "timeout", err: context.DeadlineExceeded, wantReason: "tool_timed_out"},
+		{name: "other execution error", err: errors.New("snapshot unavailable"), wantReason: "tool_execution_failed"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			registry := NewRegistry(auditedFailureTool{err: tt.err})
+			name, input, result, err := registry.ExecuteAudited(context.Background(), "audited-failure", args)
+			if !errors.Is(err, tt.err) {
+				t.Fatalf("ExecuteAudited() error = %v, want %v", err, tt.err)
+			}
+			if name != "audited-failure" {
+				t.Errorf("recorded tool name = %q, want audited-failure", name)
+			}
+			if len(input) == 0 || !json.Valid(input) {
+				t.Fatalf("recorded input = %q, want non-empty valid JSON", input)
+			}
+			if result != nil {
+				t.Errorf("result = %s, want nil on error", result)
+			}
+			var got struct {
+				Sanitized bool   `json:"sanitized"`
+				Reason    string `json:"reason"`
+				RawBytes  int    `json:"raw_bytes"`
+			}
+			if err := json.Unmarshal(input, &got); err != nil {
+				t.Fatal(err)
+			}
+			if !got.Sanitized || got.Reason != tt.wantReason || got.RawBytes != len(args) {
+				t.Errorf("recorded input = %+v, want reason %q and raw_bytes %d", got, tt.wantReason, len(args))
+			}
+		})
 	}
 }
 

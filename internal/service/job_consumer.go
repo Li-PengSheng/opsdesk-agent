@@ -225,6 +225,33 @@ func newRunToken() (string, error) {
 	), nil
 }
 
+func safeExecutionErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, agent.ErrRetryableLLM):
+		return "retryable LLM request failed"
+	case errors.Is(err, agent.ErrInvalidDiagnosisReport):
+		return "invalid diagnosis report"
+	case errors.Is(err, agent.ErrInvalidToolCall):
+		return "invalid tool call"
+	case errors.Is(err, agent.ErrInvalidToolArg):
+		return "invalid tool arguments"
+	case errors.Is(err, agent.ErrToolCallBudgetExceeded):
+		return "tool call budget exceeded"
+	case errors.Is(err, agent.ErrLLMCallBudgetExceeded):
+		return "LLM call budget exceeded"
+	case errors.Is(err, agent.ErrInvalidLoopConfig):
+		return "invalid agent loop configuration"
+	case errors.Is(err, repo.ErrJobLeaseLost):
+		return "job lease lost"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "job execution deadline exceeded"
+	case errors.Is(err, context.Canceled):
+		return "job execution canceled"
+	default:
+		return "diagnosis execution failed"
+	}
+}
+
 func (c *JobConsumer) processDelivery(ctx context.Context, d amqp091.Delivery) {
 	dialog, err := parseDiagnosisMessage(d.Body)
 	if err != nil {
@@ -273,6 +300,7 @@ func (c *JobConsumer) processDelivery(ctx context.Context, d amqp091.Delivery) {
 	}
 
 	if execErr != nil {
+		safeErrorMessage := safeExecutionErrorMessage(execErr)
 		if errors.Is(execErr, agent.ErrRetryableLLM) && claimed.Attempt < claimed.MaxAttempts {
 			delay := c.laterRetryDelay
 			if claimed.Attempt == 1 {
@@ -284,7 +312,7 @@ func (c *JobConsumer) processDelivery(ctx context.Context, d amqp091.Delivery) {
 				claimed.RunToken,
 				claimed.Attempt,
 				delay,
-				execErr.Error(),
+				safeErrorMessage,
 			)
 			if ctx.Err() != nil {
 				return
@@ -299,7 +327,7 @@ func (c *JobConsumer) processDelivery(ctx context.Context, d amqp091.Delivery) {
 			return
 		}
 
-		_, err := c.jobs.FailJob(ctx, claimed.ID, claimed.RunToken, execErr.Error())
+		_, err := c.jobs.FailJob(ctx, claimed.ID, claimed.RunToken, safeErrorMessage)
 		if ctx.Err() != nil {
 			return
 		}

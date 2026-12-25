@@ -5,8 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"regexp"
+	"strings"
 )
 
 var (
@@ -16,6 +17,14 @@ var (
 	ErrInvalidToolArg = errors.New("invalid tool arguments")
 	// ErrToolResultTooLarge indicates that a tool response exceeded the registry's output limit.
 	ErrToolResultTooLarge = errors.New("tool result exceeds size limit")
+
+	errInvalidTicketSnapshot = errors.New("invalid ticket snapshot")
+)
+
+var (
+	bearerCredentialPattern = regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+)[^\s"',;<>]+`)
+	xAPIKeyPattern          = regexp.MustCompile(`(?i)(x-api-key\s*:\s*)[^\s"',;<>]+`)
+	snapshotKeySeparators   = strings.NewReplacer("_", "", "-", "", " ", "")
 )
 
 // maxToolResultBytes bounds tool output before it is added to LLM conversation history.
@@ -34,6 +43,13 @@ type Tool interface {
 	Definition() ToolDefinition
 	// Execute validates arguments and returns a bounded, read-only result or an error.
 	Execute(ctx context.Context, args json.RawMessage) (json.RawMessage, error)
+}
+
+// AuditedTool executes one call and returns the validated arguments in canonical JSON form.
+// The normalized input must be produced from the same decoded values used for execution.
+type AuditedTool interface {
+	Tool
+	ExecuteAudited(ctx context.Context, args json.RawMessage) (normalizedInput, result json.RawMessage, err error)
 }
 
 // Registry stores allowed tools and preserves registration order for deterministic definitions.
@@ -91,13 +107,55 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 	return result, nil
 }
 
+// ExecuteAudited dispatches a tool while returning only normalized or sanitized audit fields.
+// Unknown names are resolved before tool-specific argument validation and never escape to storage.
+func (r *Registry) ExecuteAudited(
+	ctx context.Context,
+	name string,
+	args json.RawMessage,
+) (recordedName string, recordedInput, result json.RawMessage, err error) {
+	tool, exists := r.tools[name]
+	if !exists {
+		return "unknown_tool", sanitizedToolInput("unknown_tool", len(args)), nil, ErrUnknownTool
+	}
+
+	auditedTool, ok := tool.(AuditedTool)
+	if !ok {
+		return name, sanitizedToolInput("invalid_tool_arguments", len(args)), nil, ErrInvalidToolArg
+	}
+
+	normalizedInput, result, err := auditedTool.ExecuteAudited(ctx, args)
+	if errors.Is(err, ErrInvalidToolArg) {
+		normalizedInput = sanitizedToolInput("invalid_tool_arguments", len(args))
+	}
+	if err != nil {
+		if len(normalizedInput) == 0 || !json.Valid(normalizedInput) {
+			reason := "tool_execution_failed"
+			if errors.Is(err, context.DeadlineExceeded) {
+				reason = "tool_timed_out"
+			}
+			// Recorder input must always be valid JSON, even when a tool fails
+			// before it can return its canonical arguments.
+			normalizedInput = sanitizedToolInput(reason, len(args))
+		}
+		return name, normalizedInput, nil, err
+	}
+	if len(normalizedInput) == 0 || !json.Valid(normalizedInput) {
+		return name, sanitizedToolInput("invalid_tool_arguments", len(args)), nil, ErrInvalidToolArg
+	}
+	if len(result) > maxToolResultBytes {
+		return name, normalizedInput, nil, ErrToolResultTooLarge
+	}
+	return name, normalizedInput, result, nil
+}
+
 // decodeToolArgs rejects unknown fields and trailing JSON so model-supplied arguments stay schema-bounded.
 func decodeToolArgs(args json.RawMessage, dst any) error {
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.DisallowUnknownFields()
 
 	if err := dec.Decode(dst); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidToolArg, err)
+		return ErrInvalidToolArg
 	}
 
 	var extra any
@@ -138,18 +196,86 @@ func (t *GetTicketTool) Definition() ToolDefinition {
 }
 
 // Execute returns the injected snapshot only when the requested ID matches the job's ticket ID.
-func (t *GetTicketTool) Execute(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
+func (t *GetTicketTool) Execute(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
+	_, result, err := t.ExecuteAudited(ctx, args)
+	return result, err
+}
+
+// ExecuteAudited validates once, then returns the same typed input as canonical audit JSON.
+func (t *GetTicketTool) ExecuteAudited(_ context.Context, args json.RawMessage) (json.RawMessage, json.RawMessage, error) {
 	var input struct {
 		TicketID int64 `json:"ticket_id"`
 	}
 	if err := decodeToolArgs(args, &input); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if input.TicketID != t.ticketID {
-		return nil, ErrInvalidToolArg
+		return nil, nil, ErrInvalidToolArg
 	}
 
-	return append(json.RawMessage(nil), t.snapshot...), nil
+	normalizedInput, err := json.Marshal(input)
+	if err != nil {
+		return nil, nil, ErrInvalidToolArg
+	}
+	sanitizedSnapshot, err := sanitizeTicketSnapshot(t.snapshot)
+	if err != nil {
+		return normalizedInput, nil, err
+	}
+	return normalizedInput, sanitizedSnapshot, nil
+}
+
+func sanitizeTicketSnapshot(snapshot []byte) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(snapshot))
+	dec.UseNumber()
+
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, errInvalidTicketSnapshot
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, errInvalidTicketSnapshot
+	}
+
+	result, err := json.Marshal(redactSnapshotValue(value))
+	if err != nil {
+		return nil, errInvalidTicketSnapshot
+	}
+	return result, nil
+}
+
+func redactSnapshotValue(value any) any {
+	switch value := value.(type) {
+	case map[string]any:
+		for key, child := range value {
+			if isSensitiveSnapshotKey(key) {
+				value[key] = "[REDACTED]"
+			} else {
+				value[key] = redactSnapshotValue(child)
+			}
+		}
+		return value
+	case []any:
+		for i, child := range value {
+			value[i] = redactSnapshotValue(child)
+		}
+		return value
+	case string:
+		value = bearerCredentialPattern.ReplaceAllString(value, `${1}[REDACTED]`)
+		return xAPIKeyPattern.ReplaceAllString(value, `${1}[REDACTED]`)
+	default:
+		return value
+	}
+}
+
+func isSensitiveSnapshotKey(key string) bool {
+	normalized := snapshotKeySeparators.Replace(strings.ToLower(key))
+	for _, marker := range []string{"apikey", "password", "passwd", "secret", "token", "authorization"} {
+		if strings.Contains(normalized, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 var serviceOrder = []string{
@@ -216,30 +342,40 @@ func (t *queryServiceMetricsTool) Definition() ToolDefinition {
 }
 
 // Execute validates the service and window, then returns explicitly labeled fixture data.
-func (t *queryServiceMetricsTool) Execute(
+func (t *queryServiceMetricsTool) Execute(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
+	_, result, err := t.ExecuteAudited(ctx, args)
+	return result, err
+}
+
+// ExecuteAudited uses one validated input value for both the audit JSON and fixture lookup.
+func (t *queryServiceMetricsTool) ExecuteAudited(
 	_ context.Context,
 	args json.RawMessage,
-) (json.RawMessage, error) {
+) (json.RawMessage, json.RawMessage, error) {
 	var input struct {
 		ServiceName string `json:"service_name"`
 		Window      string `json:"window"`
 	}
 	if err := decodeToolArgs(args, &input); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	switch input.Window {
 	case "5m", "15m", "1h":
 		// Allowed fixture windows.
 	default:
-		return nil, ErrInvalidToolArg
+		return nil, nil, ErrInvalidToolArg
 	}
 
 	metrics, ok := serviceMetricsFixtures[input.ServiceName]
 	if !ok {
-		return nil, ErrInvalidToolArg
+		return nil, nil, ErrInvalidToolArg
 	}
 
+	normalizedInput, err := json.Marshal(input)
+	if err != nil {
+		return nil, nil, ErrInvalidToolArg
+	}
 	response := struct {
 		Source      string                `json:"source"`
 		ServiceName string                `json:"service_name"`
@@ -251,7 +387,8 @@ func (t *queryServiceMetricsTool) Execute(
 		Window:      input.Window,
 		Metrics:     metrics,
 	}
-	return json.Marshal(response)
+	result, err := json.Marshal(response)
+	return normalizedInput, result, err
 }
 
 var serviceRunbooks = map[string]string{
@@ -298,31 +435,42 @@ func (t *getRunbookTool) Definition() ToolDefinition {
 }
 
 // Execute maps a validated service name to fixed text and never constructs a path from model input.
-func (t *getRunbookTool) Execute(
+func (t *getRunbookTool) Execute(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
+	_, result, err := t.ExecuteAudited(ctx, args)
+	return result, err
+}
+
+// ExecuteAudited serializes only the validated service name and uses that value for lookup.
+func (t *getRunbookTool) ExecuteAudited(
 	_ context.Context,
 	args json.RawMessage,
-) (json.RawMessage, error) {
+) (json.RawMessage, json.RawMessage, error) {
 	var input struct {
 		ServiceName string `json:"service_name"`
 	}
 	if err := decodeToolArgs(args, &input); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// 先按 metrics 工具的服务目录校验白名单，再取固定手册。
 	if _, ok := serviceMetricsFixtures[input.ServiceName]; !ok {
-		return nil, ErrInvalidToolArg
+		return nil, nil, ErrInvalidToolArg
 	}
 	runbook, ok := serviceRunbooks[input.ServiceName]
 	if !ok {
-		return nil, ErrInvalidToolArg
+		return nil, nil, ErrInvalidToolArg
 	}
 
-	return json.Marshal(struct {
+	normalizedInput, err := json.Marshal(input)
+	if err != nil {
+		return nil, nil, ErrInvalidToolArg
+	}
+	result, err := json.Marshal(struct {
 		ServiceName string `json:"service_name"`
 		Runbook     string `json:"runbook"`
 	}{
 		ServiceName: input.ServiceName,
 		Runbook:     runbook,
 	})
+	return normalizedInput, result, err
 }
