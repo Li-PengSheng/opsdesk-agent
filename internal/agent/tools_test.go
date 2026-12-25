@@ -8,6 +8,7 @@ import (
 	"testing"
 )
 
+// TestGetTicketToolReturnsInjectedSnapshot verifies the ticket tool can return the bound snapshot.
 func TestGetTicketToolReturnsInjectedSnapshot(t *testing.T) {
 	snapshot := []byte(`{"id":42,"title":"Database latency"}`)
 	tool := NewGetTicketTool(42, snapshot)
@@ -214,7 +215,7 @@ func TestRegistryExecuteEnforcesResultSizeLimit(t *testing.T) {
 }
 
 func TestQueryServiceMetricsToolReturnsFixtures(t *testing.T) {
-	tool := NewQueryServiceMetricsTool()
+	tool := NewQueryServiceMetricsTool(serviceOrder...)
 	windows := []string{"5m", "15m", "1h"}
 
 	for _, serviceName := range serviceOrder {
@@ -260,7 +261,7 @@ func TestQueryServiceMetricsToolReturnsFixtures(t *testing.T) {
 }
 
 func TestQueryServiceMetricsToolRejectsInvalidArguments(t *testing.T) {
-	tool := NewQueryServiceMetricsTool()
+	tool := NewQueryServiceMetricsTool(serviceOrder...)
 
 	tests := []struct {
 		name string
@@ -295,7 +296,7 @@ func TestQueryServiceMetricsToolRejectsInvalidArguments(t *testing.T) {
 }
 
 func TestGetRunbookToolReturnsAllowlistedRunbooks(t *testing.T) {
-	tool := NewGetRunbookTool()
+	tool := NewGetRunbookTool(serviceOrder...)
 
 	for _, serviceName := range serviceOrder {
 		t.Run(serviceName, func(t *testing.T) {
@@ -330,7 +331,7 @@ func TestGetRunbookToolReturnsAllowlistedRunbooks(t *testing.T) {
 }
 
 func TestGetRunbookToolRejectsInvalidArguments(t *testing.T) {
-	tool := NewGetRunbookTool()
+	tool := NewGetRunbookTool(serviceOrder...)
 
 	tests := []struct {
 		name string
@@ -357,5 +358,171 @@ func TestGetRunbookToolRejectsInvalidArguments(t *testing.T) {
 				t.Fatalf("Execute() error = %v, want ErrInvalidToolArg", err)
 			}
 		})
+	}
+}
+
+func TestServiceNameFromTicketSnapshot(t *testing.T) {
+	tests := []struct {
+		name     string
+		snapshot []byte
+		want     string
+		wantErr  bool
+	}{
+		{name: "valid service", snapshot: []byte(`{"service_name":"gateway-api"}`), want: "gateway-api"},
+		{name: "missing service", snapshot: []byte(`{"title":"incident"}`), wantErr: true},
+		{name: "blank service", snapshot: []byte(`{"service_name":"  "}`), wantErr: true},
+		{name: "invalid JSON", snapshot: []byte(`{"service_name":`), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ServiceNameFromTicketSnapshot(tt.snapshot)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("ServiceNameFromTicketSnapshot() error = nil, want error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ServiceNameFromTicketSnapshot() error = %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("service name = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestQueryMetricsToolChecksTaskScopeBeforeLookup(t *testing.T) {
+	tests := []struct {
+		name    string
+		allowed []string
+		service string
+		window  string
+		wantErr bool
+		reads   int
+	}{
+		{name: "allowed service", allowed: []string{"gateway-api"}, service: "gateway-api", window: "5m", reads: 1},
+		{name: "other built-in service", allowed: []string{"gateway-api"}, service: "inference-worker", window: "5m", wantErr: true},
+		{name: "unknown service", allowed: []string{"gateway-api"}, service: "unlisted-service", window: "5m", wantErr: true},
+		{name: "empty scope fails closed", service: "gateway-api", window: "5m", wantErr: true},
+		{name: "invalid window rejected before lookup", allowed: []string{"gateway-api"}, service: "gateway-api", window: "30m", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tool := NewQueryServiceMetricsTool(tt.allowed...).(*queryServiceMetricsTool)
+			reads := 0
+			tool.lookup = func(serviceName string) (serviceMetricsFixture, bool) {
+				reads++
+				fixture, ok := serviceMetricsFixtures[serviceName]
+				return fixture, ok
+			}
+			args, err := json.Marshal(map[string]string{"service_name": tt.service, "window": tt.window})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, _, err = tool.ExecuteAudited(context.Background(), args)
+			if tt.wantErr {
+				if !errors.Is(err, ErrInvalidToolArg) {
+					t.Fatalf("ExecuteAudited() error = %v, want ErrInvalidToolArg", err)
+				}
+			} else if err != nil {
+				t.Fatalf("ExecuteAudited() error = %v", err)
+			}
+			if reads != tt.reads {
+				t.Errorf("lookup reads = %d, want %d", reads, tt.reads)
+			}
+			if got := serviceNameEnum(t, tool.Definition()); !equalStrings(got, tt.allowed) {
+				t.Errorf("service_name enum = %v, want %v", got, tt.allowed)
+			}
+		})
+	}
+}
+
+func TestGetRunbookToolChecksTaskScopeBeforeLookup(t *testing.T) {
+	tests := []struct {
+		name    string
+		allowed []string
+		service string
+		wantErr bool
+		reads   int
+	}{
+		{name: "allowed service", allowed: []string{"gateway-api"}, service: "gateway-api", reads: 1},
+		{name: "other built-in service", allowed: []string{"gateway-api"}, service: "inference-worker", wantErr: true},
+		{name: "unknown service", allowed: []string{"gateway-api"}, service: "unlisted-service", wantErr: true},
+		{name: "empty scope fails closed", service: "gateway-api", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tool := NewGetRunbookTool(tt.allowed...).(*getRunbookTool)
+			reads := 0
+			tool.lookup = func(serviceName string) (string, bool) {
+				reads++
+				runbook, ok := serviceRunbooks[serviceName]
+				return runbook, ok
+			}
+			args, err := json.Marshal(map[string]string{"service_name": tt.service})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, _, err = tool.ExecuteAudited(context.Background(), args)
+			if tt.wantErr {
+				if !errors.Is(err, ErrInvalidToolArg) {
+					t.Fatalf("ExecuteAudited() error = %v, want ErrInvalidToolArg", err)
+				}
+			} else if err != nil {
+				t.Fatalf("ExecuteAudited() error = %v", err)
+			}
+			if reads != tt.reads {
+				t.Errorf("lookup reads = %d, want %d", reads, tt.reads)
+			}
+			if got := serviceNameEnum(t, tool.Definition()); !equalStrings(got, tt.allowed) {
+				t.Errorf("service_name enum = %v, want %v", got, tt.allowed)
+			}
+		})
+	}
+}
+
+func serviceNameEnum(t *testing.T, definition ToolDefinition) []string {
+	t.Helper()
+	properties, ok := definition.Parameters["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("tool definition has no properties")
+	}
+	serviceName, ok := properties["service_name"].(map[string]any)
+	if !ok {
+		t.Fatal("tool definition has no service_name property")
+	}
+	enum, ok := serviceName["enum"].([]string)
+	if !ok {
+		t.Fatalf("service_name enum has type %T, want []string", serviceName["enum"])
+	}
+	return enum
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestTaskScopedToolDefinitionsOnlyExposeBuiltInServices(t *testing.T) {
+	allowed := []string{"gateway-api", "inference-worker"}
+	requested := []string{"inference-worker", "unlisted-service", "gateway-api"}
+
+	metrics := NewQueryServiceMetricsTool(requested...).(*queryServiceMetricsTool)
+	if got := serviceNameEnum(t, metrics.Definition()); !equalStrings(got, allowed) {
+		t.Errorf("metrics service_name enum = %v, want %v", got, allowed)
+	}
+	runbook := NewGetRunbookTool(requested...).(*getRunbookTool)
+	if got := serviceNameEnum(t, runbook.Definition()); !equalStrings(got, allowed) {
+		t.Errorf("runbook service_name enum = %v, want %v", got, allowed)
 	}
 }

@@ -284,6 +284,46 @@ var serviceOrder = []string{
 	"local-test",
 }
 
+// ServiceNameFromTicketSnapshot extracts the task's service scope from its persisted ticket snapshot.
+func ServiceNameFromTicketSnapshot(snapshot []byte) (string, error) {
+	var ticket struct {
+		ServiceName string `json:"service_name"`
+	}
+	if err := json.Unmarshal(snapshot, &ticket); err != nil {
+		return "", errInvalidTicketSnapshot
+	}
+	serviceName := strings.TrimSpace(ticket.ServiceName)
+	if serviceName == "" {
+		return "", errInvalidTicketSnapshot
+	}
+	return serviceName, nil
+}
+
+func allowedBuiltInServices(requested []string) []string {
+	requestedSet := make(map[string]struct{}, len(requested))
+	for _, serviceName := range requested {
+		requestedSet[serviceName] = struct{}{}
+	}
+
+	// An empty scope intentionally stays empty: task-bound tools must fail closed.
+	allowed := make([]string, 0, len(requestedSet))
+	for _, serviceName := range serviceOrder {
+		if _, ok := requestedSet[serviceName]; ok {
+			allowed = append(allowed, serviceName)
+		}
+	}
+	return allowed
+}
+
+func serviceAllowed(allowedServices []string, serviceName string) bool {
+	for _, allowed := range allowedServices {
+		if allowed == serviceName {
+			return true
+		}
+	}
+	return false
+}
+
 type serviceMetricsFixture struct {
 	QPS                float64 `json:"qps"`
 	P95LatencyMS       int64   `json:"p95_latency_ms"`
@@ -311,14 +351,24 @@ var serviceMetricsFixtures = map[string]serviceMetricsFixture{
 	},
 }
 
-type queryServiceMetricsTool struct{}
-
-// NewQueryServiceMetricsTool returns a read-only metrics fixture tool for the built-in service allowlist.
-func NewQueryServiceMetricsTool() Tool {
-	return &queryServiceMetricsTool{}
+type queryServiceMetricsTool struct {
+	allowedServices []string
+	lookup          func(serviceName string) (serviceMetricsFixture, bool)
 }
 
-// Definition describes the allowlisted service and supported time-window arguments.
+// NewQueryServiceMetricsTool binds the fixture lookup to the requested task services.
+// An empty or entirely unknown scope is kept empty and therefore denies all lookups.
+func NewQueryServiceMetricsTool(allowedServices ...string) Tool {
+	return &queryServiceMetricsTool{
+		allowedServices: allowedBuiltInServices(allowedServices),
+		lookup: func(serviceName string) (serviceMetricsFixture, bool) {
+			fixture, ok := serviceMetricsFixtures[serviceName]
+			return fixture, ok
+		},
+	}
+}
+
+// Definition exposes only this task's allowed services and supported time-window arguments.
 func (t *queryServiceMetricsTool) Definition() ToolDefinition {
 	return ToolDefinition{
 		Name:        "query_service_metrics",
@@ -328,7 +378,7 @@ func (t *queryServiceMetricsTool) Definition() ToolDefinition {
 			"properties": map[string]any{
 				"service_name": map[string]any{
 					"type": "string",
-					"enum": serviceOrder,
+					"enum": append([]string{}, t.allowedServices...),
 				},
 				"window": map[string]any{
 					"type": "string",
@@ -367,7 +417,11 @@ func (t *queryServiceMetricsTool) ExecuteAudited(
 		return nil, nil, ErrInvalidToolArg
 	}
 
-	metrics, ok := serviceMetricsFixtures[input.ServiceName]
+	// Check task scope before invoking lookup; rejected cross-service requests must not read data.
+	if !serviceAllowed(t.allowedServices, input.ServiceName) || t.lookup == nil {
+		return nil, nil, ErrInvalidToolArg
+	}
+	metrics, ok := t.lookup(input.ServiceName)
 	if !ok {
 		return nil, nil, ErrInvalidToolArg
 	}
@@ -408,14 +462,24 @@ var serviceRunbooks = map[string]string{
 3. 继续检查调用方和时间窗口，不要把 fixture 当作真实监控。`,
 }
 
-type getRunbookTool struct{}
-
-// NewGetRunbookTool returns a read-only lookup into built-in runbooks.
-func NewGetRunbookTool() Tool {
-	return &getRunbookTool{}
+type getRunbookTool struct {
+	allowedServices []string
+	lookup          func(serviceName string) (string, bool)
 }
 
-// Definition restricts runbook lookup to the built-in service names.
+// NewGetRunbookTool binds runbook lookup to the requested task services.
+// An empty or entirely unknown scope is kept empty and therefore denies all lookups.
+func NewGetRunbookTool(allowedServices ...string) Tool {
+	return &getRunbookTool{
+		allowedServices: allowedBuiltInServices(allowedServices),
+		lookup: func(serviceName string) (string, bool) {
+			runbook, ok := serviceRunbooks[serviceName]
+			return runbook, ok
+		},
+	}
+}
+
+// Definition restricts runbook lookup to the built-in services bound to this task.
 func (t *getRunbookTool) Definition() ToolDefinition {
 	return ToolDefinition{
 		Name:        "get_runbook",
@@ -425,7 +489,7 @@ func (t *getRunbookTool) Definition() ToolDefinition {
 			"properties": map[string]any{
 				"service_name": map[string]any{
 					"type": "string",
-					"enum": serviceOrder,
+					"enum": append([]string{}, t.allowedServices...),
 				},
 			},
 			"required":             []string{"service_name"},
@@ -452,11 +516,11 @@ func (t *getRunbookTool) ExecuteAudited(
 		return nil, nil, err
 	}
 
-	// 先按 metrics 工具的服务目录校验白名单，再取固定手册。
-	if _, ok := serviceMetricsFixtures[input.ServiceName]; !ok {
+	// Enforce task scope before touching the lookup so a denied request cannot read another service's runbook.
+	if !serviceAllowed(t.allowedServices, input.ServiceName) || t.lookup == nil {
 		return nil, nil, ErrInvalidToolArg
 	}
-	runbook, ok := serviceRunbooks[input.ServiceName]
+	runbook, ok := t.lookup(input.ServiceName)
 	if !ok {
 		return nil, nil, ErrInvalidToolArg
 	}

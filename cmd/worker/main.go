@@ -64,10 +64,14 @@ func run() error {
 	}
 
 	agentExecutor := func(ctx context.Context, job repo.ClaimedJob) ([]byte, error) {
+		serviceName, err := agent.ServiceNameFromTicketSnapshot(job.TicketSnapshot)
+		if err != nil {
+			return nil, err
+		}
 		registry := agent.NewRegistry(
 			agent.NewGetTicketTool(job.TicketID, job.TicketSnapshot),
-			agent.NewQueryServiceMetricsTool(),
-			agent.NewGetRunbookTool(),
+			agent.NewQueryServiceMetricsTool(serviceName),
+			agent.NewGetRunbookTool(serviceName),
 		)
 
 		var llm agent.LLMClient

@@ -198,9 +198,12 @@ CREATE INDEX idx_jobs_ticket_time ON diagnosis_jobs (ticket_id, created_at DESC)
 CREATE INDEX idx_jobs_status_lease ON diagnosis_jobs (status, lease_until);
 ```
 
+`error_message` 只保存固定安全错误类别，不保存任意 provider、工具或 executor 的原始错误文本；原始错误也不得直接写入日志。重试判定仍基于原始 error 的类型，不基于展示文本。
+
 ### 4.4 `job_steps`（Agent 工具调用审计表）
 * 状态枚举：`0 = SUCCESS`，`1 = FAILED`
 * **安全约束**：禁止写入任何 `api_key`、`Authorization` Header 或敏感凭证。
+* `input_json` 只保存已验证参数重新序列化得到的白名单 JSON；非法参数或未知工具只保存脱敏摘要 `{"sanitized":true,"reason":"invalid_tool_arguments|unknown_tool","raw_bytes":N}`，其中 `N` 是原始参数的字节数，绝不保存或截取原始输入。未知工具的 `tool_name` 必须固定为 `unknown_tool`，避免模型提供的名称进入审计记录。
 
 ```sql
 CREATE TABLE job_steps (
@@ -308,6 +311,7 @@ WHERE id = $2 AND status = 1 AND run_token = $3 AND lease_until > NOW();
 * 单次诊断总超时：`45s`（单次 LLM 请求超时 `15s`，单次 Tool 调用超时 `5s`）
 * **只读安全原则**：所有工具均为只读操作，严禁执行 Shell、修改线上配置或写数据库业务状态。
 * 每执行一步 Tool，在校验当前执行凭证与租约后写入 `job_steps`（记录 `attempt_no`, `step_no`, `tool_name`, `input_json`, `output_json`, `status`, `duration_ms`）。
+* `get_ticket` 返回快照前，必须将常见凭证键值和认证头值替换为 `[REDACTED]`；脱敏后的结果超过工具输出大小上限时整体拒绝，不得截取原始或部分脱敏内容。
 
 ### 6.2 三个内置工具（Tool Registry 白名单）
 1. `get_ticket(ticket_id)`：读取当前任务固定的工单快照，ticket_id 只能是 job.ticket_id，强制归属校验。
@@ -315,6 +319,8 @@ WHERE id = $2 AND status = 1 AND run_token = $3 AND lease_until > NOW();
    * **默认模式**：内置轻量可控的故障时序生成器/预设数据集（如 `gateway-api` 高 504、`inference-worker` 显存打满排队等场景），确保离线随时一键演示。
    * **可选模式**：通过配置项切换为查询真实 Prometheus HTTP API（增强项，不阻塞 MVP）。报告明确标记 fixture/live，模拟数据不得冒充真实指标。
 3. `get_runbook(service_name)`：由服务白名单映射到内置手册；禁止任意文件路径、URL、PromQL，由服务端构造固定查询。
+
+指标与手册工具必须绑定到可信工单快照中的当前 `service_name`。工具 schema 只公开任务允许且存在于内置目录的服务；执行时必须在读取指标或手册前再次校验任务范围。允许服务集合为空时 fail-closed，拒绝所有请求，不得回退为全局服务白名单。
 
 ### 6.3 模型执行边界
 

@@ -132,14 +132,14 @@ func TestLoopRunNormalizesValidToolInput(t *testing.T) {
 		{
 			name:      "query_service_metrics",
 			toolName:  "query_service_metrics",
-			tool:      NewQueryServiceMetricsTool(),
+			tool:      NewQueryServiceMetricsTool("gateway-api"),
 			args:      json.RawMessage(`{ "window" : "5m", "service_name" : "gateway-api" }`),
 			wantInput: `{"service_name":"gateway-api","window":"5m"}`,
 		},
 		{
 			name:      "get_runbook",
 			toolName:  "get_runbook",
-			tool:      NewGetRunbookTool(),
+			tool:      NewGetRunbookTool("gateway-api"),
 			args:      json.RawMessage(`{ "service_name" : "gateway-api" }`),
 			wantInput: `{"service_name":"gateway-api"}`,
 		},
@@ -321,6 +321,10 @@ func TestLoopRunSanitizesInvalidMetricsArguments(t *testing.T) {
 			args: json.RawMessage(`{"service_name":"SYNTH_START_9F2AunlistedSYNTH_END_7C4E","window":"5m"}`),
 		},
 		{
+			name: "cross-service globally allowlisted name",
+			args: json.RawMessage(`{"service_name":"inference-worker","window":"5m"}`),
+		},
+		{
 			name: "oversized unknown field",
 			args: longArgs,
 		},
@@ -348,7 +352,7 @@ func TestLoopRunSanitizesInvalidMetricsArguments(t *testing.T) {
 			})
 
 			var records []StepRecord
-			loop, err := NewLoop(llm, NewRegistry(NewQueryServiceMetricsTool()), func(_ context.Context, rec StepRecord) error {
+			loop, err := NewLoop(llm, NewRegistry(NewQueryServiceMetricsTool("gateway-api")), func(_ context.Context, rec StepRecord) error {
 				records = append(records, rec)
 				return nil
 			}, 100)
