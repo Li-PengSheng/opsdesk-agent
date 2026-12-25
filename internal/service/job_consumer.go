@@ -300,6 +300,7 @@ func (c *JobConsumer) processDelivery(ctx context.Context, d amqp091.Delivery) {
 	}
 
 	if execErr != nil {
+		slog.Warn("diagnosis execution failed", "job_id", claimed.ID, "attempt", claimed.Attempt, "err", execErr)
 		safeErrorMessage := safeExecutionErrorMessage(execErr)
 		if errors.Is(execErr, agent.ErrRetryableLLM) && claimed.Attempt < claimed.MaxAttempts {
 			delay := c.laterRetryDelay
