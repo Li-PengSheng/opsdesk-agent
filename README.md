@@ -1,8 +1,13 @@
 # OpsDesk
 
-面向企业内部服务故障处理场景的 AI 智能工单与异步故障诊断平台（Go + PostgreSQL + Redis + RabbitMQ）。设计规格见 [docs/SPEC.md](docs/SPEC.md)。
+面向企业内部服务故障处理场景的 AI 智能工单与异步故障诊断平台（Go + PostgreSQL + Redis + RabbitMQ）。
 
-## 已实现能力（v0.1 MVP）
+- 现行开发规格：[docs/SPEC.md](docs/SPEC.md)
+- 架构与设计地图：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 交互式架构演示：[docs/playground.html](docs/playground.html)
+- 后续迭代计划（尚未实施）：[docs/ROADMAP.md](docs/ROADMAP.md)
+
+## 已实现能力（v0.1.1）
 
 - **单仓双进程架构**：`cmd/api`（Gin REST API）+ `cmd/worker`（Outbox Publisher、Job Consumer、Lease Reaper 三个常驻协程）。
 - **鉴权与越权防护**：`X-API-Key` 按 SHA-256 查 `users` 映射 `user_id`；所有单资源查询与修改强制归属校验，跨用户访问（含已缓存报告）统一返回 `404`。
@@ -12,10 +17,11 @@
   - Outbox Publisher：单实例轮询、单 in-flight、`mandatory + persistent + Publisher Confirm`、失败持续指数退避（上限 60s）并支持断连自动恢复。
   - Job Consumer：有限 prefetch、manual ack、基于 `status + attempt` 的原子抢占、45s 执行超时与 60s 租约、`run_token + lease_until` 栅栏回写、可重试 LLM 错误延迟重试（5s / 30s）。
   - Lease Reaper：每 15s 扫描过期租约任务，条件重置并补发 Outbox，达到上限标记 `FAILED`。
-- **Go 原生 Agent Loop 与只读工具**：
-  - 3 个只读白名单工具：`get_ticket`（读固定快照并校验 `ticket_id`）、`query_service_metrics`（内置 `fixture` 数据集）、`get_runbook`（服务白名单映射）。
-  - 预算硬限制（最多 6 次工具调用、7 次模型请求、单次 LLM 15s / Tool 5s 超时）、租约栅栏写入 `job_steps` 审计表、结构化诊断报告校验（引用实际 `step_no`）。
-  - 内置离线 `MockLLMClient`（支持脚本单测与离线全链路演示）和标准 OpenAI 兼容 `OpenAIClient`（通过 `LLM_MODE=openai` 开启；当前自动化验收基于 Mock 覆盖，真实模型联调需配置自有兼容 API 实测）。
+- **Go 原生 Agent Loop 与只读工具（v0.1.1 已加固）**：
+  - 3 个只读白名单工具：`get_ticket`（读固定快照、校验 `ticket_id` 并脱敏敏感凭证）、`query_service_metrics`（内置 `fixture` 数据集）、`get_runbook`（服务白名单映射）；指标与手册工具按可信工单快照绑定当前任务服务范围（fail-closed，在读取底层数据前拦截跨服务查询）。
+  - 预算硬限制（最多 6 次工具调用、7 次模型请求、单次 LLM 15s / Tool 5s 超时）、租约栅栏写入 `job_steps` 审计表（合法输入规范化、非法输入仅记录错误类别与字节数、未知工具名归一为 `unknown_tool`）。
+  - 结构化诊断报告强校验：禁止 `evidence` 引用失败步骤，严格区分 `needs_human_confirmation` 缺失/`null` 与显式 `false`/`true`。
+  - 内置离线 `MockLLMClient`（用于工程验收测试）和标准 OpenAI 兼容 `OpenAIClient`（通过 `LLM_MODE=openai` 开启；已完成 `deepseek-chat` 典型故障、过载、证据不足与不可信工单 4 类场景的真实模型工具调用实测，脱敏记录见 [docs/real-model-verification.md](docs/real-model-verification.md)）。
 - **Redis 缓存与分级降级**：终态报告 1h Cache-Aside（先查 PG 校验归属与 `SUCCEEDED`）、Lua 原子固定窗口限流；Redis 故障时普通接口降级单机内存限流、报告回源 PG、`POST diagnose` fail-closed 返回 `503`。
 
 ## REST API 契约（8 个核心接口）
