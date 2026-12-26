@@ -899,8 +899,8 @@ func TestLoopRunSanitizesToolErrorAndContinues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loop.maxTokens != defaultMaxTokens {
-		t.Fatalf("default max tokens = %d, want %d", loop.maxTokens, defaultMaxTokens)
+	if defaultMaxTokens != 2048 || loop.maxTokens != 2048 {
+		t.Fatalf("default max tokens = %d (constant %d), want 2048", loop.maxTokens, defaultMaxTokens)
 	}
 
 	if _, err := loop.Run(context.Background(), 9, 1); err != nil {
@@ -1452,8 +1452,25 @@ func TestLoopRunBlocksSuccessfulDuplicateWithCanonicalArguments(t *testing.T) {
 	llm := NewScriptedMockLLMClient([]MockStep{
 		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
 			llmCalls++
-			if !strings.Contains(req.Messages[0].Content, "不要机械重复调用相同工具和参数") || !strings.Contains(req.Messages[0].Content, "最多调用 10 次工具") || !strings.Contains(req.Messages[0].Content, "若关键观测缺失") {
-				t.Errorf("system prompt is missing B4 tool-selection guidance: %q", req.Messages[0].Content)
+			requiredPromptParts := []string{
+				"不要机械重复调用相同工具和参数",
+				"每轮模型响应至多发起 2～3 个并行工具调用",
+				"最多调用 10 次工具",
+				"若关键观测缺失",
+				"pool_exhausted",
+				"deploy_regression",
+				"cache_failure",
+				"queue_backlog",
+				"gpu_saturation",
+				"issuer_config_regression",
+				"no_anomaly",
+				"insufficient_evidence",
+				"unknown",
+			}
+			for _, required := range requiredPromptParts {
+				if !strings.Contains(req.Messages[0].Content, required) {
+					t.Errorf("system prompt is missing %q: %q", required, req.Messages[0].Content)
+				}
 			}
 			return ChatResponse{ToolCalls: []ToolCall{{
 				ID: "fixture-1", Name: "fixture",

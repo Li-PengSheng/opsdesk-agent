@@ -675,11 +675,23 @@ func cloneServiceMetrics(
 	for serviceName, observation := range metrics {
 		windows := make(map[string]scenario.MetricsWindow, len(observation.Windows))
 		for window, value := range observation.Windows {
+			value.Signals = cloneMetricSignals(value.Signals)
 			windows[window] = value
 		}
 		observation.Windows = windows
 		observation.Samples = append([]scenario.MetricSample(nil), observation.Samples...)
+		for i := range observation.Samples {
+			observation.Samples[i].Signals = cloneMetricSignals(observation.Samples[i].Signals)
+		}
 		cloned[serviceName] = observation
+	}
+	return cloned
+}
+
+func cloneMetricSignals(signals map[string]float64) map[string]float64 {
+	cloned := make(map[string]float64, len(signals))
+	for name, value := range signals {
+		cloned[name] = value
 	}
 	return cloned
 }

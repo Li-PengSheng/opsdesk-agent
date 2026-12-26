@@ -39,6 +39,15 @@ func TestExtractStepFactsMetricsAreStableAndOrdered(t *testing.T) {
 	}
 }
 
+// TestExtractStepFactsSortsExtensionSignals prevents map iteration order from changing fact IDs.
+func TestExtractStepFactsSortsExtensionSignals(t *testing.T) {
+	output := json.RawMessage(`{"source":"fixture","service_name":"queue-service","window":"15m","metrics":{"signals":{"queue_depth":12,"cache_hit_rate_percent":45}}}`)
+	facts := ExtractStepFacts(3, "query_service_metrics", output)
+	if len(facts) != 2 || facts[0].FactID != "s3_f1" || facts[0].Name != "cache_hit_rate_percent" || facts[1].FactID != "s3_f2" || facts[1].Name != "queue_depth" {
+		t.Fatalf("signal facts = %+v, want lexicographic names with stable IDs", facts)
+	}
+}
+
 func TestFactIndexResolvesOriginalValueAndFormatsUnit(t *testing.T) {
 	facts := ExtractStepFacts(4, "query_service_metrics", json.RawMessage(
 		`{"source":"fixture","service_name":"postgres","window":"15m","metrics":{"connection_pool_usage_percent":99}}`,

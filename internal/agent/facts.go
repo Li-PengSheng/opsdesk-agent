@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -94,13 +95,14 @@ func ExtractStepFacts(stepNo int32, toolName string, output json.RawMessage) []F
 			ServiceName string `json:"service_name"`
 			Window      string `json:"window"`
 			Metrics     struct {
-				QPS                      *float64 `json:"qps"`
-				P95LatencyMS             *int64   `json:"p95_latency_ms"`
-				P99LatencyMS             *int64   `json:"p99_latency_ms"`
-				ErrorRate5xx             *float64 `json:"error_rate_5xx"`
-				ConnectionPoolUsagePct   *float64 `json:"connection_pool_usage_percent"`
-				ConnectionWaiters        *int     `json:"connection_waiters"`
-				ConnectionWaitQueueTrend *string  `json:"connection_wait_queue_trend"`
+				QPS                      *float64           `json:"qps"`
+				P95LatencyMS             *int64             `json:"p95_latency_ms"`
+				P99LatencyMS             *int64             `json:"p99_latency_ms"`
+				ErrorRate5xx             *float64           `json:"error_rate_5xx"`
+				ConnectionPoolUsagePct   *float64           `json:"connection_pool_usage_percent"`
+				ConnectionWaiters        *int               `json:"connection_waiters"`
+				ConnectionWaitQueueTrend *string            `json:"connection_wait_queue_trend"`
+				Signals                  map[string]float64 `json:"signals"`
 			} `json:"metrics"`
 		}
 		if json.Unmarshal(output, &result) != nil {
@@ -128,6 +130,17 @@ func ExtractStepFacts(stepNo int32, toolName string, output json.RawMessage) []F
 		}
 		if metric.ConnectionWaitQueueTrend != nil && *metric.ConnectionWaitQueueTrend != "" {
 			appendFact("metric", "connection_wait_queue_trend", *metric.ConnectionWaitQueueTrend, "", result.Window, result.ServiceName, source)
+		}
+		signalNames := make([]string, 0, len(metric.Signals))
+		for name := range metric.Signals {
+			signalNames = append(signalNames, name)
+		}
+		sort.Strings(signalNames)
+		for _, name := range signalNames {
+			value := metric.Signals[name]
+			if value != 0 {
+				appendFact("metric", name, value, "", result.Window, result.ServiceName, source)
+			}
 		}
 
 	case "query_service_logs":
