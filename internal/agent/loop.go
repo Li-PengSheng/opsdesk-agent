@@ -54,6 +54,34 @@ type StepRecord struct {
 // StepRecorder persists one tool step; recorder errors must stop the Agent Loop.
 type StepRecorder func(ctx context.Context, rec StepRecord) error
 
+type toolObservation struct {
+	StepNo   int32           `json:"step_no"`
+	ToolName string          `json:"tool_name"`
+	Status   string          `json:"status"`
+	Output   json.RawMessage `json:"output"`
+}
+
+type observationSummary struct {
+	Instruction string            `json:"instruction"`
+	Steps       []toolObservation `json:"steps"`
+}
+
+func finalObservationMessages(ticketID int64, observations []toolObservation, instruction string) ([]Message, error) {
+	payload, err := json.Marshal(observationSummary{
+		Instruction: instruction,
+		Steps:       observations,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode tool observations: %w", err)
+	}
+	messages := []Message{
+		{Role: "system", Content: systemPrompt},
+		{Role: "user", Content: fmt.Sprintf("请诊断 ticket_id=%d。后续消息提供本轮全部可用观测，请仅依据这些观测输出最终 JSON 报告，不要调用工具。", ticketID)},
+		{Role: "user", Content: string(payload)},
+	}
+	return messages, nil
+}
+
 // DiagnosisReport is the validated, structured result returned by the Agent Loop.
 type DiagnosisReport struct {
 	Summary                string     `json:"summary"`
@@ -133,12 +161,26 @@ func (l *Loop) Run(ctx context.Context, ticketID int64, attemptNo int32) ([]byte
 	// they are never eligible to support report evidence.
 	succeededSteps := make(map[int]bool)
 	callHistory := make(map[string]toolCallHistory)
+	observations := make([]toolObservation, 0, MaxToolCalls)
 
 	for llmCalls := 0; llmCalls < MaxLLMCalls; llmCalls++ {
+		requestMessages := messages
+		requestTools := toolDefinitions
+		if executedSteps >= MaxToolCalls {
+			// A final-only summary must not carry tool-call protocol messages while
+			// tools are disabled; send the audited observations as ordinary JSON instead.
+			var err error
+			requestMessages, err = finalObservationMessages(ticketID, observations, "工具调用次数已达上限。请基于这些已执行观测直接输出最终 JSON 报告，不要再调用工具。")
+			if err != nil {
+				return nil, err
+			}
+			requestTools = nil
+		}
+
 		llmCtx, cancel := context.WithTimeout(ctx, llmCallTimeout)
 		response, err := l.llm.Chat(llmCtx, ChatRequest{
-			Messages:  messages,
-			Tools:     toolDefinitions,
+			Messages:  requestMessages,
+			Tools:     requestTools,
 			MaxTokens: l.maxTokens,
 		})
 		cancel()
@@ -228,6 +270,16 @@ func (l *Loop) Run(ctx context.Context, ticketID int64, attemptNo int32) ([]byte
 			if status == stepStatusSuccess {
 				succeededSteps[executedSteps] = true
 			}
+			observationStatus := "success"
+			if status == stepStatusFailed {
+				observationStatus = "failed"
+			}
+			observations = append(observations, toolObservation{
+				StepNo:   int32(executedSteps),
+				ToolName: recordedToolName,
+				Status:   observationStatus,
+				Output:   append(json.RawMessage(nil), output...),
+			})
 			if !duplicate {
 				if status == stepStatusSuccess {
 					history.succeeded = true

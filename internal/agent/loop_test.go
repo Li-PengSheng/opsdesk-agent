@@ -789,6 +789,89 @@ func TestLoopRunEnforcesToolCallBudget(t *testing.T) {
 	}
 }
 
+// Reaching the tool budget should turn the next model request into a report-only
+// summary while preserving the hard failure for an over-budget parallel batch.
+func TestLoopRunFinalizesAfterUsingToolBudget(t *testing.T) {
+	calls := make([]ToolCall, MaxToolCalls)
+	for i := range calls {
+		calls[i] = ToolCall{
+			ID:        fmt.Sprintf("call-%d", i+1),
+			Name:      "fixture",
+			Arguments: json.RawMessage(fmt.Sprintf(`{"n":%d}`, i+1)),
+		}
+	}
+	const finalReport = `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":10,"detail":"last observed result"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`
+	var llmCalls int
+	var executions int
+	var records []StepRecord
+	llm := NewScriptedMockLLMClient([]MockStep{
+		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
+			llmCalls++
+			if req.Tools == nil || len(req.Tools) != 1 {
+				t.Errorf("initial Tools = %+v, want the fixture tool", req.Tools)
+			}
+			return ChatResponse{ToolCalls: calls}, nil
+		},
+		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
+			llmCalls++
+			if req.Tools != nil {
+				t.Errorf("final Tools = %+v, want nil after budget is exhausted", req.Tools)
+			}
+			if len(req.Messages) != 3 {
+				t.Fatalf("final message count = %d, want system + initial user + observations user", len(req.Messages))
+			}
+			for i, message := range req.Messages {
+				wantRole := "user"
+				if i == 0 {
+					wantRole = "system"
+				}
+				if message.Role != wantRole || len(message.ToolCalls) != 0 || message.ToolCallID != "" {
+					t.Errorf("final message[%d] = %+v; tool protocol history must be flattened", i, message)
+				}
+			}
+			var summary observationSummary
+			if err := json.Unmarshal([]byte(req.Messages[2].Content), &summary); err != nil {
+				t.Fatalf("decode final observations: %v", err)
+			}
+			if !strings.Contains(summary.Instruction, "上限") || len(summary.Steps) != MaxToolCalls {
+				t.Fatalf("final observation summary = %+v", summary)
+			}
+			for i, observation := range summary.Steps {
+				if observation.StepNo != int32(i+1) || observation.ToolName != "fixture" || observation.Status != "success" || string(observation.Output) != `{}` {
+					t.Errorf("observation[%d] = %+v", i, observation)
+				}
+			}
+			return ChatResponse{Content: finalReport}, nil
+		},
+	})
+	loop, err := NewLoop(llm, NewRegistry(loopFixtureTool{
+		name:   "fixture",
+		result: json.RawMessage(`{}`),
+		calls:  &executions,
+	}), func(_ context.Context, rec StepRecord) error {
+		records = append(records, rec)
+		return nil
+	}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := loop.Run(context.Background(), 1, 1)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if llmCalls != 2 || executions != MaxToolCalls || len(records) != MaxToolCalls {
+		t.Fatalf("LLM calls=%d tool executions=%d records=%d; want 2, %d, %d", llmCalls, executions, len(records), MaxToolCalls, MaxToolCalls)
+	}
+	var report DiagnosisReport
+	if err := json.Unmarshal(result, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Evidence) != 1 || report.Evidence[0].StepNo != MaxToolCalls {
+		t.Errorf("final report evidence = %+v, want step %d", report.Evidence, MaxToolCalls)
+	}
+}
+
 // TestLoopRunEvidenceMustReferenceSuccessfulStep runs a failed call followed
 // by a successful one. It verifies that audit numbering stays tied to execution
 // order while only the successfully recorded step can support evidence.
@@ -905,7 +988,7 @@ func TestLoopRunBlocksSuccessfulDuplicateWithCanonicalArguments(t *testing.T) {
 	llm := NewScriptedMockLLMClient([]MockStep{
 		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
 			llmCalls++
-			if !strings.Contains(req.Messages[0].Content, "不要机械重复调用相同工具和参数") || !strings.Contains(req.Messages[0].Content, "若关键观测缺失") {
+			if !strings.Contains(req.Messages[0].Content, "不要机械重复调用相同工具和参数") || !strings.Contains(req.Messages[0].Content, "最多调用 10 次工具") || !strings.Contains(req.Messages[0].Content, "若关键观测缺失") {
 				t.Errorf("system prompt is missing B4 tool-selection guidance: %q", req.Messages[0].Content)
 			}
 			return ChatResponse{ToolCalls: []ToolCall{{
@@ -1092,8 +1175,9 @@ func TestLoopRunKeepsBudgetAndLLMFailuresDistinct(t *testing.T) {
 		if !errors.Is(err, ErrLLMCallBudgetExceeded) {
 			t.Fatalf("Run() error = %v, want ErrLLMCallBudgetExceeded", err)
 		}
-		if fixtureCalls != MaxToolCalls || len(records) != MaxToolCalls {
-			t.Errorf("tool calls = %d, records = %d, want %d", fixtureCalls, len(records), MaxToolCalls)
+		wantExecutions := MaxLLMCalls - 1
+		if fixtureCalls != wantExecutions || len(records) != wantExecutions {
+			t.Errorf("tool calls = %d, records = %d, want %d before the final LLM budget response", fixtureCalls, len(records), wantExecutions)
 		}
 	})
 
