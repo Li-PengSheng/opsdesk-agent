@@ -896,3 +896,218 @@ func TestLoopRunEvidenceMustReferenceSuccessfulStep(t *testing.T) {
 		})
 	}
 }
+
+// This regression test ensures JSON object key order cannot evade replay
+// detection and that the blocked attempt is still audited and budgeted.
+func TestLoopRunBlocksSuccessfulDuplicateWithCanonicalArguments(t *testing.T) {
+	var fixtureCalls, alternateCalls, llmCalls int
+	var duplicateMessage string
+	llm := NewScriptedMockLLMClient([]MockStep{
+		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
+			llmCalls++
+			if !strings.Contains(req.Messages[0].Content, "不要机械重复调用相同工具和参数") || !strings.Contains(req.Messages[0].Content, "若关键观测缺失") {
+				t.Errorf("system prompt is missing B4 tool-selection guidance: %q", req.Messages[0].Content)
+			}
+			return ChatResponse{ToolCalls: []ToolCall{{
+				ID: "fixture-1", Name: "fixture",
+				Arguments: json.RawMessage(`{"window":"15m","service_name":"gateway-api"}`),
+			}}}, nil
+		},
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			llmCalls++
+			return ChatResponse{ToolCalls: []ToolCall{{
+				ID: "fixture-2", Name: "fixture",
+				Arguments: json.RawMessage(`{"service_name":"gateway-api","window":"15m"}`),
+			}}}, nil
+		},
+		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
+			llmCalls++
+			duplicateMessage = req.Messages[len(req.Messages)-1].Content
+			if duplicateMessage != `{"error":"duplicate tool call; use previous result or query another source"}` {
+				t.Errorf("duplicate tool feedback = %q", duplicateMessage)
+			}
+			return ChatResponse{ToolCalls: []ToolCall{{
+				ID: "alternate-1", Name: "alternate",
+				Arguments: json.RawMessage(`{"window":"15m"}`),
+			}}}, nil
+		},
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			llmCalls++
+			return ChatResponse{Content: `{"summary":"uncertain","suspected_root_cause":"insufficient observations","evidence":[{"step_no":3,"detail":"alternate source checked"}],"recommended_actions":["collect more data"],"needs_human_confirmation":true}`}, nil
+		},
+	})
+	registry := NewRegistry(
+		loopFixtureTool{name: "fixture", result: json.RawMessage(`{"ok":true}`), calls: &fixtureCalls},
+		loopFixtureTool{name: "alternate", result: json.RawMessage(`{"ok":true}`), calls: &alternateCalls},
+	)
+	var records []StepRecord
+	loop, err := NewLoop(llm, registry, func(_ context.Context, record StepRecord) error {
+		records = append(records, record)
+		return nil
+	}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.Run(context.Background(), 1, 1); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if fixtureCalls != 1 || alternateCalls != 1 {
+		t.Errorf("underlying calls = fixture:%d alternate:%d, want 1 each", fixtureCalls, alternateCalls)
+	}
+	if llmCalls != 4 || duplicateMessage == "" {
+		t.Errorf("LLM calls = %d, duplicate feedback = %q", llmCalls, duplicateMessage)
+	}
+	if len(records) != 3 {
+		t.Fatalf("records = %+v, want three attempted steps", records)
+	}
+	if records[0].StepNo != 1 || records[0].Status != stepStatusSuccess || records[1].StepNo != 2 || records[1].Status != stepStatusFailed || records[2].StepNo != 3 || records[2].Status != stepStatusSuccess {
+		t.Errorf("records = %+v, want success, duplicate failure, changed-tool success", records)
+	}
+	if string(records[1].OutputJSON) != duplicateMessage {
+		t.Errorf("duplicate audit output = %s, want %s", records[1].OutputJSON, duplicateMessage)
+	}
+	var auditInput struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(records[1].InputJSON, &auditInput); err != nil {
+		t.Fatal(err)
+	}
+	if auditInput.Reason != "duplicate_tool_call" {
+		t.Errorf("duplicate audit reason = %q", auditInput.Reason)
+	}
+}
+
+func TestLoopRunAllowsChangedArgumentsForSameTool(t *testing.T) {
+	var fixtureCalls int
+	llm := NewScriptedMockLLMClient([]MockStep{
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			return ChatResponse{ToolCalls: []ToolCall{{ID: "wide", Name: "metrics", Arguments: json.RawMessage(`{"window":"15m"}`)}}}, nil
+		},
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			return ChatResponse{ToolCalls: []ToolCall{{ID: "narrow", Name: "metrics", Arguments: json.RawMessage(`{"window":"5m"}`)}}}, nil
+		},
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			return ChatResponse{Content: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":2,"detail":"5m metrics"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
+		},
+	})
+	var records []StepRecord
+	loop, err := NewLoop(llm, NewRegistry(loopFixtureTool{
+		name: "metrics", result: json.RawMessage(`{"ok":true}`), calls: &fixtureCalls,
+	}), func(_ context.Context, record StepRecord) error {
+		records = append(records, record)
+		return nil
+	}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.Run(context.Background(), 1, 1); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if fixtureCalls != 2 || len(records) != 2 || records[0].Status != stepStatusSuccess || records[1].Status != stepStatusSuccess {
+		t.Errorf("calls = %d, records = %+v; changed windows must both execute", fixtureCalls, records)
+	}
+}
+
+// A timeout gets exactly one retry because the source may recover; after two
+// timed-out executions the next identical request is audited but never run.
+func TestLoopRunBoundsTimeoutRetries(t *testing.T) {
+	var timeoutCalls, llmCalls int
+	llm := NewScriptedMockLLMClient([]MockStep{
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			llmCalls++
+			return ChatResponse{ToolCalls: []ToolCall{{ID: "timeout-1", Name: "timeout", Arguments: json.RawMessage(`{"service_name":"gateway-api","window":"15m"}`)}}}, nil
+		},
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			llmCalls++
+			return ChatResponse{ToolCalls: []ToolCall{{ID: "timeout-2", Name: "timeout", Arguments: json.RawMessage(`{"window":"15m","service_name":"gateway-api"}`)}}}, nil
+		},
+		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
+			llmCalls++
+			if got := req.Messages[len(req.Messages)-1].Content; got != `{"error":"tool timed out"}` {
+				t.Errorf("second timeout feedback = %q", got)
+			}
+			return ChatResponse{ToolCalls: []ToolCall{{ID: "timeout-3", Name: "timeout", Arguments: json.RawMessage(`{"service_name":"gateway-api","window":"15m"}`)}}}, nil
+		},
+		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
+			llmCalls++
+			if got := req.Messages[len(req.Messages)-1].Content; got != `{"error":"duplicate tool call; use previous result or query another source"}` {
+				t.Errorf("blocked retry feedback = %q", got)
+			}
+			return ChatResponse{Content: `{"summary":"uncertain","suspected_root_cause":"metrics unavailable","evidence":[],"recommended_actions":["inspect another source"],"needs_human_confirmation":true}`}, nil
+		},
+	})
+	var records []StepRecord
+	loop, err := NewLoop(llm, NewRegistry(loopFixtureTool{
+		name: "timeout", err: context.DeadlineExceeded, calls: &timeoutCalls,
+	}), func(_ context.Context, record StepRecord) error {
+		records = append(records, record)
+		return nil
+	}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.Run(context.Background(), 1, 1); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if timeoutCalls != 2 {
+		t.Errorf("underlying timeout calls = %d, want 2", timeoutCalls)
+	}
+	if llmCalls != 4 || len(records) != 3 {
+		t.Fatalf("LLM calls = %d, records = %+v; want 4 model calls and 3 audited attempts", llmCalls, records)
+	}
+	for i := 0; i < 2; i++ {
+		if records[i].StepNo != int32(i+1) || records[i].Status != stepStatusFailed || string(records[i].OutputJSON) != `{"error":"tool timed out"}` {
+			t.Errorf("timeout record %d = %+v", i, records[i])
+		}
+	}
+	if records[2].StepNo != 3 || records[2].Status != stepStatusFailed || string(records[2].OutputJSON) != `{"error":"duplicate tool call; use previous result or query another source"}` {
+		t.Errorf("blocked retry record = %+v", records[2])
+	}
+}
+
+func TestLoopRunKeepsBudgetAndLLMFailuresDistinct(t *testing.T) {
+	t.Run("llm request budget", func(t *testing.T) {
+		steps := make([]MockStep, MaxLLMCalls)
+		for i := range steps {
+			i := i
+			steps[i] = func(context.Context, ChatRequest) (ChatResponse, error) {
+				return ChatResponse{ToolCalls: []ToolCall{{
+					ID: fmt.Sprintf("call-%d", i), Name: "fixture",
+					Arguments: json.RawMessage(fmt.Sprintf(`{"sequence":%d}`, i)),
+				}}}, nil
+			}
+		}
+		var records []StepRecord
+		var fixtureCalls int
+		loop, err := NewLoop(NewScriptedMockLLMClient(steps), NewRegistry(loopFixtureTool{
+			name: "fixture", result: json.RawMessage(`{}`), calls: &fixtureCalls,
+		}), func(_ context.Context, record StepRecord) error {
+			records = append(records, record)
+			return nil
+		}, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = loop.Run(context.Background(), 1, 1)
+		if !errors.Is(err, ErrLLMCallBudgetExceeded) {
+			t.Fatalf("Run() error = %v, want ErrLLMCallBudgetExceeded", err)
+		}
+		if fixtureCalls != MaxToolCalls || len(records) != MaxToolCalls {
+			t.Errorf("tool calls = %d, records = %d, want %d", fixtureCalls, len(records), MaxToolCalls)
+		}
+	})
+
+	t.Run("retryable model error", func(t *testing.T) {
+		modelErr := fmt.Errorf("provider unavailable: %w", ErrRetryableLLM)
+		loop, err := NewLoop(NewScriptedMockLLMClient([]MockStep{
+			func(context.Context, ChatRequest) (ChatResponse, error) { return ChatResponse{}, modelErr },
+		}), NewRegistry(), func(context.Context, StepRecord) error { return nil }, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = loop.Run(context.Background(), 1, 1)
+		if !errors.Is(err, ErrRetryableLLM) {
+			t.Fatalf("Run() error = %v, want ErrRetryableLLM", err)
+		}
+	})
+}
