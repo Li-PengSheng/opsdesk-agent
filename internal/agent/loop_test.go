@@ -40,6 +40,135 @@ func (t loopFixtureTool) ExecuteAudited(ctx context.Context, args json.RawMessag
 	return append(json.RawMessage(nil), args...), result, nil
 }
 
+func TestLoopRunValidatesV2DiagnosisStatuses(t *testing.T) {
+	tests := []struct {
+		name        string
+		report      string
+		toolName    string
+		toolErr     error
+		wantErr     bool
+		wantVersion string
+	}{
+		{
+			name:     "supported with current metric",
+			report:   `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"pool saturation","diagnosis_status":"SUPPORTED","cause_code":"pool_exhausted","evidence":[{"step_no":1,"fact_id":"s1_f1"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			toolName: "query_service_metrics", wantVersion: "v0.2",
+		},
+		{
+			name:     "supported rejects empty evidence",
+			report:   `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUPPORTED","cause_code":"cause_code","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			toolName: "query_service_metrics", wantErr: true,
+		},
+		{
+			name:     "supported rejects auxiliary runbook only",
+			report:   `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUPPORTED","cause_code":"cause_code","evidence":[{"step_no":1,"fact_id":"s1_f1"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			toolName: "get_runbook", wantErr: true,
+		},
+		{
+			name:     "suspected with valid evidence",
+			report:   `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"possible pool issue","diagnosis_status":"SUSPECTED","cause_code":"pool-suspected","evidence":[{"step_no":1,"fact_id":"s1_f1"}],"recommended_actions":["inspect"],"needs_human_confirmation":true}`,
+			toolName: "query_service_metrics", wantVersion: "v0.2",
+		},
+		{
+			name:     "suspected rejects empty evidence",
+			report:   `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"uncertain","diagnosis_status":"SUSPECTED","cause_code":"uncertain","evidence":[],"recommended_actions":["investigate"],"needs_human_confirmation":true}`,
+			toolName: "query_service_metrics", wantErr: true,
+		},
+		{
+			name:     "inconclusive allows empty evidence and normalizes empty version",
+			report:   `{"report_version":"","summary":"summary","suspected_root_cause":"insufficient observations","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_data","evidence":[],"recommended_actions":["collect metrics"],"needs_human_confirmation":true}`,
+			toolName: "query_service_metrics", wantVersion: "v0.2",
+		},
+		{
+			name:     "no anomaly with current metric",
+			report:   `{"report_version":"v0.2","summary":"healthy","suspected_root_cause":"no anomaly observed","diagnosis_status":"NO_ANOMALY","cause_code":"no_anomaly","evidence":[{"step_no":1,"fact_id":"s1_f1"}],"recommended_actions":["continue monitoring"],"needs_human_confirmation":true}`,
+			toolName: "query_service_metrics", wantVersion: "v0.2",
+		},
+		{
+			name:     "no anomaly rejects failed query and empty evidence",
+			report:   `{"report_version":"v0.2","summary":"healthy","suspected_root_cause":"no anomaly observed","diagnosis_status":"NO_ANOMALY","cause_code":"no_anomaly","evidence":[],"recommended_actions":["continue monitoring"],"needs_human_confirmation":true}`,
+			toolName: "query_service_metrics", toolErr: context.DeadlineExceeded, wantErr: true,
+		},
+		{
+			name:     "no anomaly rejects runbook only",
+			report:   `{"report_version":"v0.2","summary":"healthy","suspected_root_cause":"no anomaly observed","diagnosis_status":"NO_ANOMALY","cause_code":"no_anomaly","evidence":[{"step_no":1,"fact_id":"s1_f1"}],"recommended_actions":["continue monitoring"],"needs_human_confirmation":true}`,
+			toolName: "get_runbook", wantErr: true,
+		},
+		{
+			name:     "rejects unknown status",
+			report:   `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"MAYBE","cause_code":"cause","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			toolName: "query_service_metrics", wantErr: true,
+		},
+		{
+			name:     "rejects unsupported version",
+			report:   `{"report_version":"v0.3","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"cause","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			toolName: "query_service_metrics", wantErr: true,
+		},
+		{
+			name:     "rejects missing cause code",
+			report:   `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			toolName: "query_service_metrics", wantErr: true,
+		},
+		{
+			name:     "rejects invalid cause code",
+			report:   `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"Invalid Cause","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			toolName: "query_service_metrics", wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := runProtocolReport(t, tc.report, tc.toolName, tc.toolErr)
+			if tc.wantErr {
+				if !errors.Is(err, ErrInvalidDiagnosisReport) {
+					t.Fatalf("RunForJob() error = %v, want ErrInvalidDiagnosisReport", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("RunForJob() error = %v", err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(result, &fields); err != nil {
+				t.Fatalf("decode report: %v", err)
+			}
+			var version string
+			if err := json.Unmarshal(fields["report_version"], &version); err != nil {
+				t.Fatalf("decode report_version: %v", err)
+			}
+			if version != tc.wantVersion {
+				t.Errorf("report_version = %q, want %q", version, tc.wantVersion)
+			}
+		})
+	}
+}
+
+func runProtocolReport(t *testing.T, reportJSON, toolName string, toolErr error) ([]byte, error) {
+	t.Helper()
+	var result json.RawMessage
+	switch toolName {
+	case "query_service_metrics":
+		result = json.RawMessage(`{"source":"fixture","service_name":"postgres","window":"15m","metrics":{"connection_pool_usage_percent":99}}`)
+	case "get_runbook":
+		result = json.RawMessage(`{"service_name":"postgres","runbook":"check pool settings"}`)
+	default:
+		t.Fatalf("unsupported protocol test tool %q", toolName)
+	}
+	llm := NewScriptedMockLLMClient([]MockStep{
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			return ChatResponse{ToolCalls: []ToolCall{{ID: "source", Name: toolName, Arguments: json.RawMessage(`{}`)}}}, nil
+		},
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			return ChatResponse{Content: reportJSON}, nil
+		},
+	})
+	loop, err := NewLoop(llm, NewRegistry(loopFixtureTool{name: toolName, result: result, err: toolErr}), func(context.Context, StepRecord) error { return nil }, 128)
+	if err != nil {
+		return nil, err
+	}
+	return loop.RunForJob(context.Background(), 7001, 42, 2)
+}
+
 func TestLoopRunRecordsToolAndReturnsValidatedReport(t *testing.T) {
 	const finalReport = `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":1,"detail":"tool evidence"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`
 
@@ -101,6 +230,15 @@ func TestLoopRunRecordsToolAndReturnsValidatedReport(t *testing.T) {
 	}
 	if report.Summary != "summary" || len(report.Evidence) != 1 || report.Evidence[0].StepNo != 1 {
 		t.Errorf("report = %+v", report)
+	}
+	var serializedFields map[string]json.RawMessage
+	if err := json.Unmarshal(result, &serializedFields); err != nil {
+		t.Fatal(err)
+	}
+	for _, v2Field := range []string{"report_version", "diagnosis_status", "cause_code"} {
+		if _, exists := serializedFields[v2Field]; exists {
+			t.Errorf("legacy report unexpectedly serialized %q", v2Field)
+		}
 	}
 	if len(records) != 1 {
 		t.Fatalf("record count = %d, want 1", len(records))

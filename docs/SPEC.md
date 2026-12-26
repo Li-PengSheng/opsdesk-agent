@@ -336,9 +336,12 @@ v0.2 多服务依赖调查（6 个只读工具、2 跳拓扑）实测旧 `MaxToo
 ### 6.4 结构化输出格式（存为 `diagnosis_jobs.result`）
 ```json
 {
+  "report_version": "v0.2",
   "summary": "一句话故障总结",
   "suspected_root_cause": "最可能的根因判断",
-  "evidence": [{"step_no": 2, "detail": "指标或手册依据 1"}],
+  "diagnosis_status": "SUPPORTED",
+  "cause_code": "database_pool_exhausted",
+  "evidence": [{"step_no": 4, "fact_id": "s4_f1", "detail": "postgres connection_pool_usage_percent=99%", "fact": {"fact_id": "s4_f1", "kind": "metric", "name": "connection_pool_usage_percent", "value": 99, "unit": "%", "service": "postgres", "source": "fixture"}}],
   "recommended_actions": ["人工排查/处理建议 1", "建议 2"],
   "needs_human_confirmation": true
 }
@@ -379,6 +382,14 @@ B4 真实模型三例实测由 `internal/agent/scenario_live_test.go` 提供，�
 生产 Worker 使用 `Loop.RunForJob(job_id, ticket_id, attempt_no)` 绑定本轮索引；原 `Run` 保留兼容并以 `ticket_id` 作为 job scope。固定流程提供 `RunFixedWorkflowForJob`，旧 `RunFixedWorkflow` 签名保留并使用 ticket ID 作为兼容 scope。索引查询必须匹配 job、attempt、step 和 fact ID，失败步骤不入索引；`fact_id` 重复或不属于本轮均拒绝。
 
 报告解码使用不含 `fact` 字段的私有 evidence 类型并启用未知字段拒绝。模型可以只提交 `{ "step_no": 4, "fact_id": "s4_f1" }`；程序从本轮索引回填原始 `Fact`，并按服务、事实名和值生成 `detail`。没有 `fact_id` 的旧/mock 报告继续使用 A1 规则：必须引用成功步骤且提供非空 `detail`。模型伪造的 `fact` 对象始终拒绝。
+
+### 6.10 C2 v0.2 报告协议与历史兼容
+
+新报告使用 `report_version: "v0.2"`、`diagnosis_status`（`SUPPORTED`、`SUSPECTED`、`INCONCLUSIVE`、`NO_ANOMALY`）和 `cause_code`。三个新字段只要出现任意一个，即启用 v0.2 严格校验：空 `report_version` 归一为 `v0.2`，非空版本必须精确匹配；状态必须属于上述枚举；`cause_code` 必填，匹配 `[a-z0-9_-]{1,64}`。全部省略时按旧五字段报告执行原 A1/C1 校验，不自动补写新字段。
+
+v0.2 状态规则：`SUPPORTED` 至少引用一条当前观测事实；`SUSPECTED` 至少有一条有效证据；`INCONCLUSIVE` 允许空证据；`NO_ANOMALY` 至少引用一条当前观测事实。当前观测仅指 `metric`、`log_group`、`deployment`、`dependency` facts；`runbook` 与 `ticket` 只能辅助解释。失败工具步骤不是事实，查询失败绝不能支撑 `NO_ANOMALY`。
+
+历史终态 `diagnosis_jobs.result` 不迁移、不重写、不补造版本、状态、原因码或 fact ID。该列为 PostgreSQL `JSONB`：它保留 JSON 值，但不保证保留写入时的空白或键顺序。缓存 miss 路径将数据库驱动返回的 JSONB 表示直接写入缓存并返回；缓存 hit 路径直接返回同一缓存字节，因此旧报告两种读取路径必须逐字节一致，且不得增补新字段。新旧报告按字段是否出现区分，不根据读取时间或缓存路径改变结构。
 
 ---
 

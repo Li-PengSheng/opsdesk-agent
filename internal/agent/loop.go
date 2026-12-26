@@ -6,11 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 )
 
 const (
+	// ReportVersionV2 identifies the v0.2 structured diagnosis report protocol.
+	ReportVersionV2 = "v0.2"
+	// DiagnosisStatusSupported means current observations satisfy the reported diagnosis.
+	DiagnosisStatusSupported = "SUPPORTED"
+	// DiagnosisStatusSuspected means evidence is relevant but the cause remains unconfirmed.
+	DiagnosisStatusSuspected = "SUSPECTED"
+	// DiagnosisStatusInconclusive means available observations cannot establish a conclusion.
+	DiagnosisStatusInconclusive = "INCONCLUSIVE"
+	// DiagnosisStatusNoAnomaly means successful current observations found no anomaly.
+	DiagnosisStatusNoAnomaly = "NO_ANOMALY"
+
 	// MaxToolCalls limits tool executions in one diagnosis.
 	MaxToolCalls = 10
 	// MaxLLMCalls limits model requests in one diagnosis.
@@ -25,6 +37,8 @@ const (
 )
 
 var (
+	causeCodePattern = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
+
 	// ErrToolCallBudgetExceeded indicates that a diagnosis tried to exceed its tool-call budget.
 	ErrToolCallBudgetExceeded = errors.New("tool call budget exceeded")
 	// ErrLLMCallBudgetExceeded indicates that a diagnosis tried to exceed its model-request budget.
@@ -89,6 +103,9 @@ type DiagnosisReport struct {
 	Evidence               []Evidence `json:"evidence"`
 	RecommendedActions     []string   `json:"recommended_actions"`
 	NeedsHumanConfirmation bool       `json:"needs_human_confirmation"`
+	ReportVersion          string     `json:"report_version,omitempty"`
+	DiagnosisStatus        string     `json:"diagnosis_status,omitempty"`
+	CauseCode              string     `json:"cause_code,omitempty"`
 }
 
 // Evidence cites a successful tool step; Fact is populated only by resolving a model citation.
@@ -131,9 +148,12 @@ const systemPrompt = `你是只读故障诊断助手。
 最多调用 10 次工具，证据足够或关键观测缺失时及时收敛输出 JSON，避免无必要泛查。
 工具超时或数据不可用时，可改查其他可用来源；若关键观测缺失，停止并如实输出不确定结论。
 最终必须只输出一个 JSON 对象，并且严格包含且仅包含以下字段：
+- report_version：必须是 "v0.2"。
 - summary：非空字符串。
 - suspected_root_cause：非空字符串。
-- evidence：数组；有 facts 时优先只提交 {"step_no": <整数>, "fact_id": "<fact_id>"}；没有 facts 的兼容场景可提交 {"step_no": <整数>, "detail": "<非空字符串>"}。step_no 只能引用本次执行成功的工具步骤；失败的工具步骤只能说明调查受阻，不得作为事实证据。facts 的值和展示 detail 由程序回填，不要提交 fact 字段。证据不足时使用空数组 []。
+- diagnosis_status：必须且只能是 SUPPORTED、SUSPECTED、INCONCLUSIVE、NO_ANOMALY 之一。
+- cause_code：必填规范短码，仅用小写字母、数字、下划线或连字符，长度 1..64。
+- evidence：数组；有 facts 时优先只提交 {"step_no": <整数>, "fact_id": "<fact_id>"}；没有 facts 的兼容场景可提交 {"step_no": <整数>, "detail": "<非空字符串>"}。step_no 只能引用本次执行成功的工具步骤；失败步骤不得作为证据。facts 的值和展示 detail 由程序回填，不要提交 fact 字段。SUPPORTED 和 NO_ANOMALY 必须至少引用一条 metric/log_group/deployment/dependency 当前观测；SUSPECTED 至少一条有效证据；INCONCLUSIVE 可用空数组。手册与工单只能辅助解释，不能替代当前观测；任何查询失败或数据不可用都不能判为 NO_ANOMALY。
 - recommended_actions：至少包含一个非空字符串的数组。
 - needs_human_confirmation：必填布尔值，只能是 true 或 false，不能省略或为 null。
 不要添加额外字段，不要输出 Markdown 代码块（尤其是带 json 标记的代码块），也不要在 JSON 前后输出任何其他文字。`
@@ -396,11 +416,14 @@ func parseDiagnosisReport(
 	}
 	// Keep the boolean pointer only at the decode boundary so omitted/null differs from false.
 	var raw struct {
-		Summary                string        `json:"summary"`
-		SuspectedRootCause     string        `json:"suspected_root_cause"`
-		Evidence               []rawEvidence `json:"evidence"`
-		RecommendedActions     []string      `json:"recommended_actions"`
-		NeedsHumanConfirmation *bool         `json:"needs_human_confirmation"`
+		Summary                string          `json:"summary"`
+		SuspectedRootCause     string          `json:"suspected_root_cause"`
+		Evidence               []rawEvidence   `json:"evidence"`
+		RecommendedActions     []string        `json:"recommended_actions"`
+		NeedsHumanConfirmation *bool           `json:"needs_human_confirmation"`
+		ReportVersion          json.RawMessage `json:"report_version"`
+		DiagnosisStatus        json.RawMessage `json:"diagnosis_status"`
+		CauseCode              json.RawMessage `json:"cause_code"`
 	}
 
 	dec := json.NewDecoder(strings.NewReader(content))
@@ -430,6 +453,36 @@ func parseDiagnosisReport(
 	for _, action := range raw.RecommendedActions {
 		if strings.TrimSpace(action) == "" {
 			return DiagnosisReport{}, fmt.Errorf("%w: recommended action is empty", ErrInvalidDiagnosisReport)
+		}
+	}
+
+	v2Protocol := len(raw.ReportVersion) > 0 || len(raw.DiagnosisStatus) > 0 || len(raw.CauseCode) > 0
+	reportVersion, diagnosisStatus, causeCode := "", "", ""
+	if v2Protocol {
+		reportVersion = ReportVersionV2
+		if len(raw.ReportVersion) > 0 {
+			decoded, err := decodeReportProtocolString(raw.ReportVersion, "report_version")
+			if err != nil {
+				return DiagnosisReport{}, err
+			}
+			if decoded != "" && decoded != ReportVersionV2 {
+				return DiagnosisReport{}, fmt.Errorf("%w: unsupported report_version", ErrInvalidDiagnosisReport)
+			}
+		}
+		var err error
+		diagnosisStatus, err = decodeReportProtocolString(raw.DiagnosisStatus, "diagnosis_status")
+		if err != nil {
+			return DiagnosisReport{}, err
+		}
+		causeCode, err = decodeReportProtocolString(raw.CauseCode, "cause_code")
+		if err != nil {
+			return DiagnosisReport{}, err
+		}
+		if !isDiagnosisStatus(diagnosisStatus) {
+			return DiagnosisReport{}, fmt.Errorf("%w: invalid diagnosis_status", ErrInvalidDiagnosisReport)
+		}
+		if !causeCodePattern.MatchString(causeCode) {
+			return DiagnosisReport{}, fmt.Errorf("%w: invalid cause_code", ErrInvalidDiagnosisReport)
 		}
 	}
 
@@ -466,13 +519,67 @@ func parseDiagnosisReport(
 		}
 	}
 
+	if v2Protocol {
+		hasCurrentObservation := false
+		for _, item := range evidence {
+			if item.Fact != nil && isCurrentObservationFact(item.Fact.Kind) {
+				hasCurrentObservation = true
+				break
+			}
+		}
+		switch diagnosisStatus {
+		case DiagnosisStatusSupported, DiagnosisStatusNoAnomaly:
+			if !hasCurrentObservation {
+				return DiagnosisReport{}, fmt.Errorf("%w: %s requires current observation evidence", ErrInvalidDiagnosisReport, diagnosisStatus)
+			}
+		case DiagnosisStatusSuspected:
+			if len(evidence) == 0 {
+				return DiagnosisReport{}, fmt.Errorf("%w: SUSPECTED requires evidence", ErrInvalidDiagnosisReport)
+			}
+		case DiagnosisStatusInconclusive:
+			// Missing or conflicting observations are valid reasons to stop without evidence.
+		}
+	}
+
 	return DiagnosisReport{
 		Summary:                raw.Summary,
 		SuspectedRootCause:     raw.SuspectedRootCause,
 		Evidence:               evidence,
 		RecommendedActions:     raw.RecommendedActions,
 		NeedsHumanConfirmation: *raw.NeedsHumanConfirmation,
+		ReportVersion:          reportVersion,
+		DiagnosisStatus:        diagnosisStatus,
+		CauseCode:              causeCode,
 	}, nil
+}
+
+func decodeReportProtocolString(raw json.RawMessage, field string) (string, error) {
+	if len(raw) == 0 || strings.TrimSpace(string(raw)) == "null" {
+		return "", fmt.Errorf("%w: %s is required and must be a string", ErrInvalidDiagnosisReport, field)
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", fmt.Errorf("%w: %s must be a string", ErrInvalidDiagnosisReport, field)
+	}
+	return value, nil
+}
+
+func isDiagnosisStatus(status string) bool {
+	switch status {
+	case DiagnosisStatusSupported, DiagnosisStatusSuspected, DiagnosisStatusInconclusive, DiagnosisStatusNoAnomaly:
+		return true
+	default:
+		return false
+	}
+}
+
+func isCurrentObservationFact(kind string) bool {
+	switch kind {
+	case "metric", "log_group", "deployment", "dependency":
+		return true
+	default:
+		return false
+	}
 }
 
 func formatFactEvidenceDetail(fact Fact) string {
