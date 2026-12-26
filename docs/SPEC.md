@@ -307,24 +307,31 @@ WHERE id = $2 AND status = 1 AND run_token = $3 AND lease_until > NOW();
 ## 六、Agent Loop 与 Tool Calling 设计
 
 ### 6.1 核心约束
-* 单次诊断最大步数：`MaxSteps = 6`
-* 单次诊断总超时：`45s`（单次 LLM 请求超时 `15s`，单次 Tool 调用超时 `5s`）
+* 单次诊断预算：`MaxToolCalls = 10`、`MaxLLMCalls = 10`。
+* 单次诊断总超时：`45s`（单次 LLM 请求超时 `15s`，单次 Tool 调用超时 `5s`）；任务租约维持 `60s`。
 * **只读安全原则**：所有工具均为只读操作，严禁执行 Shell、修改线上配置或写数据库业务状态。
 * 每执行一步 Tool，在校验当前执行凭证与租约后写入 `job_steps`（记录 `attempt_no`, `step_no`, `tool_name`, `input_json`, `output_json`, `status`, `duration_ms`）。
 * `get_ticket` 返回快照前，必须将常见凭证键值和认证头值替换为 `[REDACTED]`；脱敏后的结果超过工具输出大小上限时整体拒绝，不得截取原始或部分脱敏内容。
 
-### 6.2 三个内置工具（Tool Registry 白名单）
+### 6.2 内置只读工具（Tool Registry 白名单）
 1. `get_ticket(ticket_id)`：读取当前任务固定的工单快照，ticket_id 只能是 job.ticket_id，强制归属校验。
 2. `query_service_metrics(service_name, window)`：返回目标服务的 QPS、P95/P99 延迟、5xx 错误率、资源水位。
    * **默认模式**：内置轻量可控的故障时序生成器/预设数据集（如 `gateway-api` 高 504、`inference-worker` 显存打满排队等场景），确保离线随时一键演示。
    * **可选模式**：通过配置项切换为查询真实 Prometheus HTTP API（增强项，不阻塞 MVP）。报告明确标记 fixture/live，模拟数据不得冒充真实指标。
 3. `get_runbook(service_name)`：由服务白名单映射到内置手册；禁止任意文件路径、URL、PromQL，由服务端构造固定查询。
+4. `get_service_dependencies(service_name)`：返回任务授权范围内的直接下游服务；只读拓扑，结果必须过滤掉当前任务无权访问的服务。
+5. `query_service_logs(service_name, window, limit)`：返回指定时间窗口内的脱敏错误分组；窗口仅允许 `5m`、`15m`、`1h`，每次最多 20 组，缺省返回 10 组。数据源缺失或不可用要明确反馈为不可用，不能伪装成空结果。
+6. `get_recent_deployments(service_name, window, limit)`：返回任务允许服务的发布版本、发布时间和实例分布；窗口仅允许 `5m`、`15m`、`1h`、`24h`，limit 缺省为 5、范围为 1～20，显式 `null` 拒绝。发布时间严格过滤在 `(reference_time-duration, reference_time]`；按发布时间降序、同一时间版本升序后截断。已授权服务没有发布记录时返回空数组。
 
-指标与手册工具必须绑定到可信工单快照中的当前 `service_name`。工具 schema 只公开任务允许且存在于内置目录的服务；执行时必须在读取指标或手册前再次校验任务范围。允许服务集合为空时 fail-closed，拒绝所有请求，不得回退为全局服务白名单。
+指标、日志、手册、发布与依赖工具必须绑定到可信工单快照中的当前 `service_name`。B 阶段工具 schema 只公开 `TaskScope` 允许的服务；执行时必须在读取数据前再次校验任务范围。依赖结果只包含允许服务，避免通过拓扑泄露越权下游。日志只保留窗口内的样例时间并脱敏常见凭证头。允许服务集合为空时 fail-closed，拒绝所有请求，不得回退为全局服务白名单。
 
 ### 6.3 模型执行边界
 
-模型 base URL、名称、密钥使用配置；真实模型需验证 Chat Completions 工具调用兼容性。默认 Mock 可复现工程流程，真实模型演示单独评估。工具名、参数、结果大小、服务归属全校验，工单与模型输出均不可信；严禁执行任意指令。最多 6 次工具调用（并行调用分别计数）、最多 7 次模型请求，设置输出 token 上限和总超时；未知工具拒绝。报告使用 JSON schema/结构体验证，证据引用实际 step 编号；证据不足标记不确定。
+模型 base URL、名称、密钥使用配置；真实模型需验证 Chat Completions 工具调用兼容性。默认 Mock 可复现工程流程，真实模型演示单独评估。工具名、参数、结果大小、服务归属全校验，工单与模型输出均不可信；严禁执行任意指令。最多 10 次工具调用（并行调用分别计数）、最多 10 次模型请求，设置输出 token 上限和总超时；未知工具拒绝。预算耗尽时仍由 `ErrToolCallBudgetExceeded` / `ErrLLMCallBudgetExceeded` 明确返回，不得静默截断或伪造报告。报告使用 JSON schema/结构体验证，证据引用实际 step 编号；证据不足标记不确定。
+
+同一 Loop 执行内，以工具名和规范化后的 JSON 参数作为重复调用键（对象字段顺序不影响比较）。相同调用已成功时禁止再次执行；超时失败允许一次重试，最多实际执行两次。其他失败不自动重试。被拦截的重复调用仍消耗工具预算并写入失败审计步骤，参数只记录脱敏类别与字节数，向模型返回固定提示；参数或工具变化则可继续调查。模型应自主选择只读工具，遇到超时或数据不可用可切换来源，关键观测缺失时应停止并输出不确定结论。
+
+v0.2 多服务依赖调查（6 个只读工具、2 跳拓扑）实测旧 `MaxToolCalls=6` 时三例均耗尽工具预算，耗尽率 `3/3 (100%)`；六步运行总耗时约 `2.5s`。据此将工具与模型请求预算分别调整为 10 次。此调整不改变 `15s` 单次 LLM、`5s` 单次 Tool、`45s` 总超时或 `60s` 租约，也不改变硬预算超限时返回 `ErrToolCallBudgetExceeded` 的语义。
 
 ### 6.4 结构化输出格式（存为 `diagnosis_jobs.result`）
 ```json
@@ -336,6 +343,28 @@ WHERE id = $2 AND status = 1 AND run_token = $3 AND lease_until > NOW();
   "needs_human_confirmation": true
 }
 ```
+
+### 6.5 B1 场景数据与答案隔离
+
+B 阶段的可注入场景数据由 `internal/scenario` 加载，测试数据放在 `testdata/scenarios/`。运行时 `Scenario` 只包含固定参考时间、共享工单、拓扑、指标、日志、发布记录和手册观测；不得包含案例 ID、场景名称或标准答案字段。三个 B1 案例必须使用完全相同的工单、服务名、拓扑和参考时间，仅观测数据不同。
+
+场景加载按安全字符白名单校验案例 ID，严格拒绝未知 JSON 字段和尾随内容，并校验版本、参考时间、工单及拓扑必填项。评测标准答案单独存放于 `testdata/expectations.json`，通过 `LoadExpectations` 仅供测试/评测使用；Worker、Agent 和模型请求不得读取或接收该文件。
+
+B1 不改变数据库、REST API 或现有 Worker 工具。旧版 v0.1.1 的共同工单运行记录单独保存在 `testdata/baselines/`，用于后续公平对照，不冒充按三种新场景分别运行的结果。
+
+### 6.6 B2 时序聚合与任务范围
+
+`ServiceMetricsObservation` 可携带固定参考时间之前的原始 `MetricSample`。`AggregateWindow` 只接受 `5m`、`15m`、`1h`，采样范围严格为 `(reference_time-duration, reference_time]`；QPS 与 5xx 错误率取算术平均，P95/P99 延迟、连接池使用率和等待数取峰值。等待队列趋势比较窗口前半段与后半段的等待数均值；后半段更高为 `rising`、更低为 `recovering`、相等为 `stable`，任一半没有样本时不推断趋势。
+
+任务服务范围为用户授权服务与从工单服务按拓扑最多 `maxHops` 跳可达服务的交集。遍历使用确定顺序的 BFS，并在入队时去重。依赖输出只保留任务允许服务。未配置服务级工具策略时允许已知只读工具；一旦显式配置策略，就严格按该服务白名单收窄（空策略拒绝全部工具）。B2 仅提供纯 Go 聚合与授权逻辑，不修改现有工具接口；工具接入留到 B3。
+
+### 6.7 B3 场景工具装配
+
+场景版指标工具优先使用场景携带的原始采样点并按固定 `reference_time` 聚合；若观测标记超时，返回超时错误，若观测缺失或不可用，明确反馈数据不可用。场景版手册工具只读取注入场景中的服务手册，缺失时同样明确反馈不可用。两者均须在读取场景数据前通过 `TaskScope` 授权检查。
+
+B3 的 `NewScenarioRegistry` 按固定顺序装配 `get_ticket`、`query_service_metrics`、`get_runbook`、`get_service_dependencies`、`query_service_logs`、`get_recent_deployments` 六个只读工具。工具只接收 `Scenario` 观测视图，不加载或传递 `CaseExpectation`；未知发布记录以空数组表示，不得把标准答案或案例标识暴露给 Worker、Agent 或模型。
+
+B4 真实模型三例实测由 `internal/agent/scenario_live_test.go` 提供，仅在 `real_llm` build tag 下编译，不进入默认测试和 CI。使用环境变量 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` 配置；轨迹只记录工具步骤号、名称、规范化输入、状态和结构化报告，不记录密钥或请求认证头。手动执行：`go test -tags real_llm ./internal/agent -run TestScenarioLiveB1 -count=1 -v`。真实模型请求可能产生费用，只能使用合成 B1 场景数据。
 
 ---
 
