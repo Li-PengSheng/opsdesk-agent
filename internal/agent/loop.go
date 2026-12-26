@@ -234,6 +234,8 @@ func safeToolErrorOutput(err error) json.RawMessage {
 		reason = "unknown tool"
 	case errors.Is(err, ErrInvalidToolArg):
 		reason = "invalid tool arguments"
+	case errors.Is(err, ErrToolDataUnavailable):
+		reason = "tool data unavailable"
 	case errors.Is(err, ErrToolResultTooLarge):
 		reason = "tool result exceeds size limit"
 	case errors.Is(err, context.DeadlineExceeded):
