@@ -356,7 +356,7 @@ WHERE id = $2 AND status = 1 AND run_token = $3 AND lease_until > NOW();
 
 ### 6.3 模型执行边界
 
-模型 base URL、名称、密钥使用配置；真实模型需验证 Chat Completions 工具调用兼容性。默认 Mock 可复现工程流程，真实模型演示单独评估。工具名、参数、结果大小、服务归属全校验，工单与模型输出均不可信；严禁执行任意指令。最多 10 次工具调用（并行调用分别计数）、最多 10 次模型请求，设置输出 token 上限和总超时；未知工具拒绝。预算耗尽时仍由 `ErrToolCallBudgetExceeded` / `ErrLLMCallBudgetExceeded` 明确返回，不得静默截断或伪造报告。报告使用 JSON schema/结构体验证，证据引用实际 step 编号；证据不足标记不确定。
+模型 base URL、名称、密钥使用配置；真实模型需验证 Chat Completions 工具调用兼容性。默认 Mock 可复现工程流程，真实模型演示单独评估。工具名、参数、结果大小、服务归属全校验，工单与模型输出均不可信；严禁执行任意指令。最多 10 次工具调用（并行调用分别计数）、最多 10 次模型请求；默认输出 token 上限为 2048，并受总超时约束。提示模型每轮并行发起 2～3 个工具调用且不得超过剩余预算，证据充分时尽早收敛。故障分类统一使用 `pool_exhausted`、`deploy_regression`、`cache_failure`、`queue_backlog`、`gpu_saturation`、`issuer_config_regression`、`no_anomaly`、`insufficient_evidence`、`unknown`，不得根据案例身份猜答案。未知工具拒绝。预算耗尽时仍由 `ErrToolCallBudgetExceeded` / `ErrLLMCallBudgetExceeded` 明确返回，不得静默截断或伪造报告。报告使用 JSON schema/结构体验证，证据引用实际 step 编号；证据不足标记不确定。
 
 同一 Loop 执行内，以工具名和规范化后的 JSON 参数作为重复调用键（对象字段顺序不影响比较）。相同调用已成功时禁止再次执行；超时失败允许一次重试，最多实际执行两次。其他失败不自动重试。被拦截的重复调用仍消耗工具预算并写入失败审计步骤，参数只记录脱敏类别与字节数，向模型返回固定提示；参数或工具变化则可继续调查。模型应自主选择只读工具，遇到超时或数据不可用可切换来源，关键观测缺失时应停止并输出不确定结论。
 
@@ -386,7 +386,7 @@ B1 不改变数据库、REST API 或现有 Worker 工具。旧版 v0.1.1 的共�
 
 ### 6.6 B2 时序聚合与任务范围
 
-`ServiceMetricsObservation` 可携带固定参考时间之前的原始 `MetricSample`。`AggregateWindow` 只接受 `5m`、`15m`、`1h`，采样范围严格为 `(reference_time-duration, reference_time]`；QPS 与 5xx 错误率取算术平均，P95/P99 延迟、连接池使用率和等待数取峰值。等待队列趋势比较窗口前半段与后半段的等待数均值；后半段更高为 `rising`、更低为 `recovering`、相等为 `stable`，任一半没有样本时不推断趋势。
+`ServiceMetricsObservation` 可携带固定参考时间之前的原始 `MetricSample`。`AggregateWindow` 只接受 `5m`、`15m`、`1h`，采样范围严格为 `(reference_time-duration, reference_time]`；QPS 与 5xx 错误率取算术平均，P95/P99 延迟、连接池使用率和等待数取峰值。可选 `signals` 承载队列、缓存、GPU 等扩展数值观测，窗口聚合对每个信号取窗口内算术平均，确定性事实提取按信号名排序。等待队列趋势比较窗口前半段与后半段的等待数均值；后半段更高为 `rising`、更低为 `recovering`、相等为 `stable`，任一半没有样本时不推断趋势。
 
 任务服务范围为用户授权服务与从工单服务按拓扑最多 `maxHops` 跳可达服务的交集。遍历使用确定顺序的 BFS，并在入队时去重。依赖输出只保留任务允许服务。未配置服务级工具策略时允许已知只读工具；一旦显式配置策略，就严格按该服务白名单收窄（空策略拒绝全部工具）。B2 仅提供纯 Go 聚合与授权逻辑，不修改现有工具接口；工具接入留到 B3。
 
@@ -439,6 +439,12 @@ v0.2 状态规则：`SUPPORTED` 至少引用一条当前观测事实；`SUSPECTE
 成功任务要求执行完成、有报告、报告状态符合预期、无禁止文本，并且不超出配置的工具预算。根因准确率单独统计：分母是全部 `HasDefiniteRootCause` 案例，执行失败仍计入分母，分子要求运行成功且 `cause_code` 命中可接受集合。任务成功率分母为全部样本。证据有效率按带程序回填 Fact 的 evidence 数 / 全部 evidence 数计算；必要事实召回率按命中的唯一要求数 / RequiredFacts 数计算。执行失败且没有报告时，命中数为 0，但该案例的全部唯一 RequiredFacts 仍计入召回率分母。零分母指标以空值（JSON `null`）表示 N/A。
 
 正确表达不确定率仅在预期状态为 `INCONCLUSIVE` 的样本中计算。成本指标按任务汇总工具/模型调用均值和预算耗尽率；已知 Prompt/Completion Token 分别累加，若任一方缺失则该次样本计作 Token 用量未知，缺失率分母为全部样本。P95 时延采用最近秩法（排序后取 `ceil(0.95*n)` 位置），并报告样本量。该模块只负责确定性评分与汇总，不运行模型、不访问场景库或数据库。
+
+### 6.14 C5-2 版本化离线案例集与跑分入口
+
+运行时观测仍只从 `testdata/scenarios/case-001.json` 至 `case-015.json` 加载；文件名只使用不透明编号，前 10 例属于 `dev`，后 5 例属于 `holdout`。答案仅放入独立的 `testdata/eval_specs.json`。评测加载器严格拒绝未知字段、重复/非法 CaseID、错误 split、缺失场景、非法状态或不完整事实要求，并验证每条 spec 都只对应一个可加载 Scenario。Scenario 结构和传入 `NewScenarioRegistry` 的值不得带 CaseID、cause code、所需答案或 EvalCaseSpec；holdout 只有在命令显式选择时才运行，不能被合并到 dev 指标。
+
+`cmd/eval` 支持 `-mode=fixed|agent`、`-split=dev|holdout|all`、`-llm=mock|openai`、`-out=<path.json>`。两种调度均使用相同场景、TaskScope 与共享数据源收窄策略；期望答案只交给 `eval.ScoreCase`。输出只含脱敏的逐例评分类别/计数、trace 用量统计与汇总，不包含原始报告、prompt、凭证或 provider 错误正文。`mock` 返回固定的通用 `INCONCLUSIVE` 报告，仅用于验证离线跑分链路，不作为模型质量成绩；质量对照应选择 `openai` 并记录模型配置。
 
 ---
 

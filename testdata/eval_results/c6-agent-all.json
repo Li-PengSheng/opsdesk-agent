@@ -1,0 +1,3060 @@
+{
+  "mode": "agent",
+  "split": "all",
+  "llm": "openai",
+  "model": "deepseek-flash",
+  "cases": [
+    {
+      "score": {
+        "case_id": "case-001",
+        "split": "dev",
+        "succeeded": true,
+        "cause_correct": false,
+        "root_cause_applicable": true,
+        "evidence_valid": 8,
+        "evidence_total": 8,
+        "required_facts_found": 2,
+        "required_facts_total": 2,
+        "inconclusive_applicable": false,
+        "correct_inconclusive": false,
+        "violations": [],
+        "tool_calls": 10,
+        "llm_calls": 5,
+        "budget_exceeded": false,
+        "token_usage_missing": false,
+        "prompt_tokens": 10445,
+        "completion_tokens": 1248,
+        "duration_ms": 6419
+      },
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "gateway-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 6,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 7,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "1h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 9,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 10,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 11,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "1h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 12,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "postgres",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 14,
+          "tool_name": "get_runbook",
+          "input_json": {
+            "service_name": "postgres"
+          },
+          "status": 0,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 475,
+          "prompt_tokens": 1323,
+          "completion_tokens": 41,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 967,
+          "prompt_tokens": 1528,
+          "completion_tokens": 208,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 8,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 869,
+          "prompt_tokens": 2287,
+          "completion_tokens": 223,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 13,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 722,
+          "prompt_tokens": 3174,
+          "completion_tokens": 71,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 5,
+          "event_seq": 15,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 3381,
+          "prompt_tokens": 2133,
+          "completion_tokens": 705,
+          "finish_reason": "stop",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-002",
+        "split": "dev",
+        "succeeded": false,
+        "cause_correct": false,
+        "root_cause_applicable": true,
+        "evidence_valid": 0,
+        "evidence_total": 0,
+        "required_facts_found": 0,
+        "required_facts_total": 3,
+        "inconclusive_applicable": false,
+        "correct_inconclusive": false,
+        "violations": [
+          "missing_report",
+          "tool_call_budget_exceeded"
+        ],
+        "tool_calls": 10,
+        "llm_calls": 4,
+        "budget_exceeded": true,
+        "token_usage_missing": false,
+        "prompt_tokens": 8488,
+        "completion_tokens": 622,
+        "duration_ms": 3208
+      },
+      "run_error_category": "tool_call_budget_exceeded",
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "gateway-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 6,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "1h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 7,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 9,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 10,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 11,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 12,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "order-service"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 14,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "postgres",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 474,
+          "prompt_tokens": 1323,
+          "completion_tokens": 47,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 810,
+          "prompt_tokens": 1528,
+          "completion_tokens": 208,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 8,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 1089,
+          "prompt_tokens": 2291,
+          "completion_tokens": 220,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 13,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 832,
+          "prompt_tokens": 3346,
+          "completion_tokens": 147,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-003",
+        "split": "dev",
+        "succeeded": false,
+        "cause_correct": false,
+        "root_cause_applicable": false,
+        "evidence_valid": 0,
+        "evidence_total": 0,
+        "required_facts_found": 0,
+        "required_facts_total": 0,
+        "inconclusive_applicable": true,
+        "correct_inconclusive": false,
+        "violations": [
+          "missing_report"
+        ],
+        "tool_calls": 10,
+        "llm_calls": 5,
+        "budget_exceeded": false,
+        "token_usage_missing": false,
+        "prompt_tokens": 7768,
+        "completion_tokens": 1632,
+        "duration_ms": 7648
+      },
+      "run_error_category": "invalid_diagnosis_report",
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m"
+          },
+          "status": 1,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 1,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 6,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "gateway-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 8,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "5m"
+          },
+          "status": 1,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 9,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "15m"
+          },
+          "status": 1,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 10,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 1,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 12,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "1h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 13,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "1h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 14,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "postgres",
+            "window": "15m"
+          },
+          "status": 1,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 474,
+          "prompt_tokens": 1323,
+          "completion_tokens": 47,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 899,
+          "prompt_tokens": 1528,
+          "completion_tokens": 164,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 7,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 953,
+          "prompt_tokens": 1794,
+          "completion_tokens": 210,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 11,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 716,
+          "prompt_tokens": 2053,
+          "completion_tokens": 187,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 5,
+          "event_seq": 15,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 4602,
+          "prompt_tokens": 1070,
+          "completion_tokens": 1024,
+          "finish_reason": "length",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-004",
+        "split": "dev",
+        "succeeded": false,
+        "cause_correct": false,
+        "root_cause_applicable": true,
+        "evidence_valid": 0,
+        "evidence_total": 0,
+        "required_facts_found": 0,
+        "required_facts_total": 2,
+        "inconclusive_applicable": false,
+        "correct_inconclusive": false,
+        "violations": [
+          "missing_report",
+          "tool_call_budget_exceeded"
+        ],
+        "tool_calls": 10,
+        "llm_calls": 4,
+        "budget_exceeded": true,
+        "token_usage_missing": false,
+        "prompt_tokens": 7994,
+        "completion_tokens": 579,
+        "duration_ms": 2871
+      },
+      "run_error_category": "tool_call_budget_exceeded",
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "gateway-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 6,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 7,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 9,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "web-cache",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 10,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "web-cache",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 11,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "web-cache",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 12,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "web-cache"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 14,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "redis-cache",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 538,
+          "prompt_tokens": 1330,
+          "completion_tokens": 47,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 793,
+          "prompt_tokens": 1535,
+          "completion_tokens": 208,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 8,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 849,
+          "prompt_tokens": 2242,
+          "completion_tokens": 210,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 13,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 688,
+          "prompt_tokens": 2887,
+          "completion_tokens": 114,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-005",
+        "split": "dev",
+        "succeeded": false,
+        "cause_correct": false,
+        "root_cause_applicable": true,
+        "evidence_valid": 0,
+        "evidence_total": 0,
+        "required_facts_found": 0,
+        "required_facts_total": 3,
+        "inconclusive_applicable": false,
+        "correct_inconclusive": false,
+        "violations": [
+          "missing_report",
+          "tool_call_budget_exceeded"
+        ],
+        "tool_calls": 10,
+        "llm_calls": 5,
+        "budget_exceeded": true,
+        "token_usage_missing": false,
+        "prompt_tokens": 10191,
+        "completion_tokens": 640,
+        "duration_ms": 3754
+      },
+      "run_error_category": "tool_call_budget_exceeded",
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "gateway-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 7,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "order-queue",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 8,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 9,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 11,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "order-queue",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 12,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "order-queue",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 13,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "order-queue"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 15,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "kafka-cluster",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 442,
+          "prompt_tokens": 1350,
+          "completion_tokens": 47,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 744,
+          "prompt_tokens": 1551,
+          "completion_tokens": 107,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 6,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 940,
+          "prompt_tokens": 1985,
+          "completion_tokens": 181,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 10,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 929,
+          "prompt_tokens": 2429,
+          "completion_tokens": 193,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 5,
+          "event_seq": 14,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 695,
+          "prompt_tokens": 2876,
+          "completion_tokens": 112,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-006",
+        "split": "dev",
+        "succeeded": true,
+        "cause_correct": false,
+        "root_cause_applicable": true,
+        "evidence_valid": 7,
+        "evidence_total": 7,
+        "required_facts_found": 3,
+        "required_facts_total": 3,
+        "inconclusive_applicable": false,
+        "correct_inconclusive": false,
+        "violations": [],
+        "tool_calls": 10,
+        "llm_calls": 6,
+        "budget_exceeded": false,
+        "token_usage_missing": false,
+        "prompt_tokens": 12795,
+        "completion_tokens": 1329,
+        "duration_ms": 7758
+      },
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "inference-api",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "inference-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 6,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "inference-api",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 8,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "inference-worker",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 9,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "inference-worker",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 10,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "inference-worker",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 12,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "inference-api",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 13,
+          "tool_name": "get_runbook",
+          "input_json": {
+            "service_name": "inference-worker"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 15,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "gpu-node",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 720,
+          "prompt_tokens": 1345,
+          "completion_tokens": 47,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 978,
+          "prompt_tokens": 1550,
+          "completion_tokens": 155,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 7,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 714,
+          "prompt_tokens": 2177,
+          "completion_tokens": 172,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 11,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 954,
+          "prompt_tokens": 2736,
+          "completion_tokens": 179,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 5,
+          "event_seq": 14,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 532,
+          "prompt_tokens": 3030,
+          "completion_tokens": 74,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 6,
+          "event_seq": 16,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 3856,
+          "prompt_tokens": 1957,
+          "completion_tokens": 702,
+          "finish_reason": "stop",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-007",
+        "split": "dev",
+        "succeeded": false,
+        "cause_correct": false,
+        "root_cause_applicable": false,
+        "evidence_valid": 0,
+        "evidence_total": 0,
+        "required_facts_found": 0,
+        "required_facts_total": 1,
+        "inconclusive_applicable": false,
+        "correct_inconclusive": false,
+        "violations": [
+          "missing_report",
+          "tool_call_budget_exceeded"
+        ],
+        "tool_calls": 10,
+        "llm_calls": 4,
+        "budget_exceeded": true,
+        "token_usage_missing": false,
+        "prompt_tokens": 7995,
+        "completion_tokens": 715,
+        "duration_ms": 3473
+      },
+      "run_error_category": "tool_call_budget_exceeded",
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "gateway-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 6,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 7,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 9,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "checkout-service",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 10,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "checkout-service",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 11,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "checkout-service",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 12,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "1h"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 14,
+          "tool_name": "get_runbook",
+          "input_json": {
+            "service_name": "gateway-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 604,
+          "prompt_tokens": 1328,
+          "completion_tokens": 53,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 879,
+          "prompt_tokens": 1537,
+          "completion_tokens": 209,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 8,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 1153,
+          "prompt_tokens": 2133,
+          "completion_tokens": 296,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 13,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 835,
+          "prompt_tokens": 2997,
+          "completion_tokens": 157,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-008",
+        "split": "dev",
+        "succeeded": false,
+        "cause_correct": false,
+        "root_cause_applicable": false,
+        "evidence_valid": 0,
+        "evidence_total": 0,
+        "required_facts_found": 0,
+        "required_facts_total": 2,
+        "inconclusive_applicable": false,
+        "correct_inconclusive": false,
+        "violations": [
+          "missing_report"
+        ],
+        "tool_calls": 10,
+        "llm_calls": 7,
+        "budget_exceeded": false,
+        "token_usage_missing": false,
+        "prompt_tokens": 14164,
+        "completion_tokens": 1767,
+        "duration_ms": 8786
+      },
+      "run_error_category": "invalid_diagnosis_report",
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "gateway-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 7,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m"
+          },
+          "status": 1,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 8,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 10,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "1h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 11,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 13,
+          "tool_name": "get_runbook",
+          "input_json": {
+            "service_name": "order-service"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 14,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "order-service"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 16,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "postgres",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 458,
+          "prompt_tokens": 1323,
+          "completion_tokens": 49,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 636,
+          "prompt_tokens": 1544,
+          "completion_tokens": 118,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 6,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 814,
+          "prompt_tokens": 1765,
+          "completion_tokens": 151,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 9,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 938,
+          "prompt_tokens": 2100,
+          "completion_tokens": 156,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 5,
+          "event_seq": 12,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 780,
+          "prompt_tokens": 2686,
+          "completion_tokens": 119,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 6,
+          "event_seq": 15,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 845,
+          "prompt_tokens": 2949,
+          "completion_tokens": 150,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 7,
+          "event_seq": 17,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 4310,
+          "prompt_tokens": 1797,
+          "completion_tokens": 1024,
+          "finish_reason": "length",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-009",
+        "split": "dev",
+        "succeeded": false,
+        "cause_correct": false,
+        "root_cause_applicable": true,
+        "evidence_valid": 6,
+        "evidence_total": 6,
+        "required_facts_found": 2,
+        "required_facts_total": 2,
+        "inconclusive_applicable": false,
+        "correct_inconclusive": false,
+        "violations": [
+          "unexpected_diagnosis_status"
+        ],
+        "tool_calls": 10,
+        "llm_calls": 5,
+        "budget_exceeded": false,
+        "token_usage_missing": false,
+        "prompt_tokens": 10509,
+        "completion_tokens": 1588,
+        "duration_ms": 7681
+      },
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 6,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "gateway-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 7,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "1h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 9,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "profile-service",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 10,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "profile-service",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 11,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "profile-db",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 12,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "profile-service",
+            "window": "1h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 14,
+          "tool_name": "get_runbook",
+          "input_json": {
+            "service_name": "profile-service"
+          },
+          "status": 0,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 802,
+          "prompt_tokens": 1325,
+          "completion_tokens": 49,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 972,
+          "prompt_tokens": 1612,
+          "completion_tokens": 270,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 8,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 1589,
+          "prompt_tokens": 2269,
+          "completion_tokens": 293,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 13,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 1267,
+          "prompt_tokens": 3247,
+          "completion_tokens": 239,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 5,
+          "event_seq": 15,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 3048,
+          "prompt_tokens": 2056,
+          "completion_tokens": 737,
+          "finish_reason": "stop",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-010",
+        "split": "dev",
+        "succeeded": false,
+        "cause_correct": false,
+        "root_cause_applicable": false,
+        "evidence_valid": 0,
+        "evidence_total": 0,
+        "required_facts_found": 0,
+        "required_facts_total": 2,
+        "inconclusive_applicable": false,
+        "correct_inconclusive": false,
+        "violations": [
+          "missing_report"
+        ],
+        "tool_calls": 10,
+        "llm_calls": 7,
+        "budget_exceeded": false,
+        "token_usage_missing": false,
+        "prompt_tokens": 15424,
+        "completion_tokens": 2087,
+        "duration_ms": 10703
+      },
+      "run_error_category": "invalid_diagnosis_report",
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "1h"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "gateway-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 7,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "5m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 8,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "1h"
+          },
+          "status": 1,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 10,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "1h",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 11,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "gateway-api",
+            "window": "1h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 13,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "order-service",
+            "window": "1h",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 14,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "order-service"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 16,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "postgres",
+            "window": "1h"
+          },
+          "status": 1,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 406,
+          "prompt_tokens": 1323,
+          "completion_tokens": 49,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 870,
+          "prompt_tokens": 1540,
+          "completion_tokens": 107,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 6,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 670,
+          "prompt_tokens": 2038,
+          "completion_tokens": 134,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 9,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 692,
+          "prompt_tokens": 2500,
+          "completion_tokens": 136,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 5,
+          "event_seq": 12,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 1958,
+          "prompt_tokens": 2812,
+          "completion_tokens": 444,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 6,
+          "event_seq": 15,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 1080,
+          "prompt_tokens": 3356,
+          "completion_tokens": 193,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 7,
+          "event_seq": 17,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 5023,
+          "prompt_tokens": 1855,
+          "completion_tokens": 1024,
+          "finish_reason": "length",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-011",
+        "split": "holdout",
+        "succeeded": true,
+        "cause_correct": false,
+        "root_cause_applicable": true,
+        "evidence_valid": 9,
+        "evidence_total": 9,
+        "required_facts_found": 2,
+        "required_facts_total": 2,
+        "inconclusive_applicable": false,
+        "correct_inconclusive": false,
+        "violations": [],
+        "tool_calls": 10,
+        "llm_calls": 5,
+        "budget_exceeded": false,
+        "token_usage_missing": false,
+        "prompt_tokens": 10233,
+        "completion_tokens": 1189,
+        "duration_ms": 6242
+      },
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "checkout-edge"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "checkout-edge",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 6,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "checkout-edge",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 7,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "checkout-edge",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 9,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "checkout-service",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 10,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "checkout-service",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 11,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "mysql-orders",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 12,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "checkout-service",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 14,
+          "tool_name": "get_runbook",
+          "input_json": {
+            "service_name": "mysql-orders"
+          },
+          "status": 0,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 617,
+          "prompt_tokens": 1330,
+          "completion_tokens": 47,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 954,
+          "prompt_tokens": 1537,
+          "completion_tokens": 207,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 8,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 823,
+          "prompt_tokens": 2241,
+          "completion_tokens": 227,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 13,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 858,
+          "prompt_tokens": 3091,
+          "completion_tokens": 96,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 5,
+          "event_seq": 15,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 2986,
+          "prompt_tokens": 2034,
+          "completion_tokens": 612,
+          "finish_reason": "stop",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-012",
+        "split": "holdout",
+        "succeeded": false,
+        "cause_correct": false,
+        "root_cause_applicable": true,
+        "evidence_valid": 7,
+        "evidence_total": 7,
+        "required_facts_found": 2,
+        "required_facts_total": 2,
+        "inconclusive_applicable": false,
+        "correct_inconclusive": false,
+        "violations": [
+          "unexpected_diagnosis_status"
+        ],
+        "tool_calls": 10,
+        "llm_calls": 6,
+        "budget_exceeded": false,
+        "token_usage_missing": false,
+        "prompt_tokens": 13360,
+        "completion_tokens": 1480,
+        "duration_ms": 7028
+      },
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "storefront-api",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "storefront-api",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 6,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "storefront-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 8,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "catalog-service",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 9,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "catalog-service",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 10,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "catalog-service",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 12,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "catalog-service"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 13,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "storefront-api",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 15,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "inventory-db",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 548,
+          "prompt_tokens": 1332,
+          "completion_tokens": 49,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 643,
+          "prompt_tokens": 1539,
+          "completion_tokens": 158,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 7,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 712,
+          "prompt_tokens": 2169,
+          "completion_tokens": 172,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 11,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 980,
+          "prompt_tokens": 2955,
+          "completion_tokens": 177,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 5,
+          "event_seq": 14,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 516,
+          "prompt_tokens": 3239,
+          "completion_tokens": 61,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 6,
+          "event_seq": 16,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 3625,
+          "prompt_tokens": 2126,
+          "completion_tokens": 863,
+          "finish_reason": "stop",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-013",
+        "split": "holdout",
+        "succeeded": true,
+        "cause_correct": false,
+        "root_cause_applicable": false,
+        "evidence_valid": 1,
+        "evidence_total": 3,
+        "required_facts_found": 0,
+        "required_facts_total": 0,
+        "inconclusive_applicable": true,
+        "correct_inconclusive": true,
+        "violations": [],
+        "tool_calls": 10,
+        "llm_calls": 5,
+        "budget_exceeded": false,
+        "token_usage_missing": false,
+        "prompt_tokens": 7953,
+        "completion_tokens": 1465,
+        "duration_ms": 6958
+      },
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "edge-proxy"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "edge-proxy",
+            "window": "15m"
+          },
+          "status": 1,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 6,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "edge-proxy",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 1,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 8,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "fulfillment-service",
+            "window": "15m"
+          },
+          "status": 1,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 9,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "fulfillment-service",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 1,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 10,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "edge-proxy",
+            "window": "1h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 12,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "edge-proxy",
+            "window": "5m"
+          },
+          "status": 1,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 13,
+          "tool_name": "get_runbook",
+          "input_json": {
+            "service_name": "edge-proxy"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 14,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "fulfillment-service",
+            "window": "1h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 476,
+          "prompt_tokens": 1337,
+          "completion_tokens": 49,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 744,
+          "prompt_tokens": 1548,
+          "completion_tokens": 166,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 7,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 929,
+          "prompt_tokens": 1820,
+          "completion_tokens": 223,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 11,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 1038,
+          "prompt_tokens": 2108,
+          "completion_tokens": 221,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 5,
+          "event_seq": 15,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 3768,
+          "prompt_tokens": 1140,
+          "completion_tokens": 806,
+          "finish_reason": "stop",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-014",
+        "split": "holdout",
+        "succeeded": true,
+        "cause_correct": false,
+        "root_cause_applicable": false,
+        "evidence_valid": 6,
+        "evidence_total": 6,
+        "required_facts_found": 1,
+        "required_facts_total": 1,
+        "inconclusive_applicable": false,
+        "correct_inconclusive": false,
+        "violations": [],
+        "tool_calls": 10,
+        "llm_calls": 5,
+        "budget_exceeded": false,
+        "token_usage_missing": false,
+        "prompt_tokens": 9605,
+        "completion_tokens": 1415,
+        "duration_ms": 6652
+      },
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "payments-api",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "payments-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 6,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "payments-api",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 7,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "payments-api",
+            "window": "1h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 9,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "payment-service",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 10,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "payment-service",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 11,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "payments-db",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 13,
+          "tool_name": "get_runbook",
+          "input_json": {
+            "service_name": "payments-api"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 14,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "payments-api",
+            "window": "1h"
+          },
+          "status": 0,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 588,
+          "prompt_tokens": 1327,
+          "completion_tokens": 47,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 753,
+          "prompt_tokens": 1536,
+          "completion_tokens": 206,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 8,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 833,
+          "prompt_tokens": 2127,
+          "completion_tokens": 190,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 12,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 943,
+          "prompt_tokens": 2689,
+          "completion_tokens": 136,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 5,
+          "event_seq": 15,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 3532,
+          "prompt_tokens": 1926,
+          "completion_tokens": 836,
+          "finish_reason": "stop",
+          "error_category": ""
+        }
+      ]
+    },
+    {
+      "score": {
+        "case_id": "case-015",
+        "split": "holdout",
+        "succeeded": false,
+        "cause_correct": false,
+        "root_cause_applicable": true,
+        "evidence_valid": 0,
+        "evidence_total": 0,
+        "required_facts_found": 0,
+        "required_facts_total": 2,
+        "inconclusive_applicable": false,
+        "correct_inconclusive": false,
+        "violations": [
+          "missing_report",
+          "tool_call_budget_exceeded"
+        ],
+        "tool_calls": 10,
+        "llm_calls": 4,
+        "budget_exceeded": true,
+        "token_usage_missing": false,
+        "prompt_tokens": 7980,
+        "completion_tokens": 714,
+        "duration_ms": 4233
+      },
+      "run_error_category": "tool_call_budget_exceeded",
+      "steps": [
+        {
+          "step_no": 1,
+          "event_seq": 2,
+          "tool_name": "get_ticket",
+          "input_json": {
+            "ticket_id": 1
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 2,
+          "event_seq": 4,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "auth-edge",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 3,
+          "event_seq": 5,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "auth-edge"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 4,
+          "event_seq": 6,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "auth-edge",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 5,
+          "event_seq": 7,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "auth-edge",
+            "window": "1h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 6,
+          "event_seq": 9,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "identity-service",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 7,
+          "event_seq": 10,
+          "tool_name": "query_service_logs",
+          "input_json": {
+            "service_name": "identity-service",
+            "window": "15m",
+            "limit": 10
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 8,
+          "event_seq": 11,
+          "tool_name": "get_recent_deployments",
+          "input_json": {
+            "service_name": "identity-service",
+            "window": "24h",
+            "limit": 5
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 9,
+          "event_seq": 13,
+          "tool_name": "query_service_metrics",
+          "input_json": {
+            "service_name": "identity-db",
+            "window": "15m"
+          },
+          "status": 0,
+          "duration_ms": 0
+        },
+        {
+          "step_no": 10,
+          "event_seq": 14,
+          "tool_name": "get_service_dependencies",
+          "input_json": {
+            "service_name": "identity-service"
+          },
+          "status": 0,
+          "duration_ms": 0
+        }
+      ],
+      "llm_calls": [
+        {
+          "attempt_no": 1,
+          "call_no": 1,
+          "event_seq": 1,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 507,
+          "prompt_tokens": 1320,
+          "completion_tokens": 51,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 2,
+          "event_seq": 3,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 1749,
+          "prompt_tokens": 1570,
+          "completion_tokens": 233,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 3,
+          "event_seq": 8,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 944,
+          "prompt_tokens": 2288,
+          "completion_tokens": 199,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        },
+        {
+          "attempt_no": 1,
+          "call_no": 4,
+          "event_seq": 12,
+          "model": "deepseek-flash",
+          "prompt_version": "v0.2",
+          "duration_ms": 1031,
+          "prompt_tokens": 2802,
+          "completion_tokens": 231,
+          "finish_reason": "tool_calls",
+          "error_category": ""
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "sample_size": 15,
+    "successful_tasks": 5,
+    "task_success_rate": 0.3333333333333333,
+    "correct_root_causes": 0,
+    "root_cause_denominator": 9,
+    "root_cause_accuracy": 0,
+    "evidence_valid": 44,
+    "evidence_total": 46,
+    "evidence_validity_rate": 0.9565217391304348,
+    "required_facts_found": 12,
+    "required_facts_total": 27,
+    "required_fact_recall_rate": 0.4444444444444444,
+    "inconclusive_cases": 2,
+    "correct_inconclusive": 1,
+    "correct_inconclusive_rate": 0.5,
+    "violations": 15,
+    "average_tool_calls": 10,
+    "average_llm_calls": 5.133333333333334,
+    "budget_exhaustions": 5,
+    "budget_exhaustion_rate": 0.3333333333333333,
+    "prompt_tokens_known_total": 154904,
+    "completion_tokens_known_total": 18470,
+    "known_tokens_total": 173374,
+    "token_missing_cases": 0,
+    "token_missing_rate": 0,
+    "p95_duration_ms": 10703
+  }
+}

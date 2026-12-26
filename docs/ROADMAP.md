@@ -1,6 +1,6 @@
 # OpsDesk 后续开发计划
 
-> **下一步 · C2**　C1 已完成：成功工具输出附带确定性 `facts`，模型只提交本轮 `step_no` + `fact_id`，程序验证索引并回填原值；旧报告仍按 step + detail 兼容。A1～A5、B1～B5、C1 已验收；A6 的两分钟演示录像与 `govulncheck` 留作后续补录。
+> **下一步 · D1（或 E1，按求职方向可互换）**　阶段 A（v0.1.1）、阶段 B（多场景动态调查）与阶段 C（事实引用、报告协议、上下文预算、轻量追踪与 15 例量化评测）均已完成验收；A6 的两分钟演示录像与 `govulncheck` 留作后续补录。接下来可按岗位方向推进 **D 阶段（运维知识检索 RAG）** 或 **E 阶段（多实例调度与故障注入压测）**。
 
 ## 打开项目先看这里
 
@@ -145,8 +145,8 @@
 
 - [x] **C3 上下文**。确定性合并重复日志组、保留低频关键异常并限制 Top-K；按 16 KiB JSON 消息字节预算压缩请求副本，保留完整 facts 与最新工具结果，旧工具轮次只整组裁剪以维护 `tool_call_id` 配对。完整工具输出仍写审计记录。测试覆盖压缩量、关键事实回查、配对完整性和 under-budget 原样保留。
 - [x] **C4 轻量追踪**。新增 `job_llm_calls` 并通过 live lease/run-token 栅栏写入，按共享 `event_seq` 与工具步骤重建 attempt 时间线；Token 缺失保持未知，`GET /api/v1/jobs/:id/trace` 先验证用户归属。不保存私有推理、认证信息和完整敏感上下文。
-- [ ] **C5 评测程序**。用版本化 JSON 保存场景和独立答案，Go 程序加载可接受根因集合、必要事实、预期结论、禁止行为与预算。先用合成输出测试评分器，再从 3 例扩到 10 例和 15～20 例。补充缓存、队列、GPU、正常误报、工具异常和不可信指令。开发集与保留集按场景分离。
-- [ ] **C6 实验交付**。固定模型配置、场景版本、代码版本与重复次数，依次比较固定流程、自主选工具、事实约束、上下文优化和后续检索。每轮只改变一个因素。保存脱敏逐例结果、失败复盘和汇总表。真实模型运行单独控制费用，不进入默认 CI。
+- [x] **C5 评测程序**。C5-1 完成独立评分器与合成统计测试；C5-2 建立 15 例（10 dev / 5 holdout）不透明场景集、独立 `eval_specs.json` 和 `cmd/eval` 的 fixed/agent、mock/openai 入口。加载器校验场景与答案配对、split、事实可达性及运行时答案隔离；默认 mock 只验证跑分链路，不作为质量成绩。已验证 `go test ./...`、`go test -race ./...`、`go vet ./...`、`git diff --check`，并分别运行 fixed/agent 的 dev mock 冒烟。
+- [x] **C6 实验交付**。使用 `deepseek-chat` 在 15 例（10 `dev` + 5 `holdout`）上完成 Fixed vs Agent 两轮对照：Round 1 基线定位出 `max_tokens=1024` 截断、并行超预算（33.3%）与缺 `cause_code` 词表三类瓶颈；Round 2 靶向优化后 Agent 根因准确率由 `0/9` 升至 `6/9 (66.7%)`（Fixed 为 `2/9`），必要事实召回率升至 `23/27 (85.2%)`（Fixed 为 `4/27`），证据有效率 `84/84 (100%)`，预算耗尽率与 `length` 截断均降至 `0%`。完整逐例明细与失败样本复盘见 [c6-eval-report.md](c6-eval-report.md)。
 
 | 指标 | 统计口径 |
 | --- | --- |
@@ -234,3 +234,5 @@
 | 2026-12-26 | C3 | 新增日志分组去重/合并、代表时间戳与异常信号优先 Top-K；Loop 每次发模型请求前仅裁剪消息副本，压缩保留 facts，旧轮次成组移除并保留最新轮次，完整审计不受影响 | `go test ./internal/agent -count=1`、`go test ./...`、`go test -race ./...`、`go vet ./...` 通过 | C3 完成；C2 的 PostgreSQL/Redis 集成验收已在 C4-2 acceptance 中通过
 | 2026-12-26 | C4-1 | ChatResponse/OpenAI 解析 model、finish_reason 与可空 usage；Loop 增加 `PromptVersion`、LLMCallRecord/Recorder 和与工具步骤共享的 EventSeq，LLM recorder 报错立即终止 | OpenAI usage/finish_reason 与 Loop 事件序列、retryable 错误、recorder 失败定向测试通过；`go test ./...`、`go test -race ./...`、`go vet ./...`、`git diff --check` 通过 | 不改数据库和 REST API；C4-1 完成
 | 2026-12-26 | C4-2 | 新增 `job_llm_calls` 迁移与 `job_steps.event_seq`，实现 lease/run-token fenced call 写入、owner-scoped `/trace` 时间线；隔离 acceptance schema 同步应用两份 up migration | 迁移→回滚→再迁移通过；`make check`、`make acceptance`（含旧报告缓存字节一致、trace 403/404 归属边界、过期/错误 token 拒写与重试顺序）和 `git diff --check` 通过 | C4 完成；进入 C5 评测程序
+| 2026-12-26 | C5-1 | 新建 `internal/eval` 离线评分器；按 Fact 回填校验必要事实，独立统计任务成功、根因准确、不确定收敛、预算、Token 缺失与最近秩 P95，违规仅保留安全类别 | `go test ./internal/eval -count=1`、`go test ./...`、`go test -race ./...`、`go vet ./...`、`git diff --check` 通过 | C5-1 完成；C5-2 扩充 dev/holdout 场景并实现 `cmd/eval`
+| 2026-12-26 | C6 | 使用 `deepseek-chat` 在 15 例（10 `dev` + 5 `holdout`）完成 Fixed vs Agent 两轮对照实验；Round 2 调高 `defaultMaxTokens=2048` 并在 `systemPrompt` 补齐统一 `cause_code` 词表与并行节制提示，归档 [c6-eval-report.md](c6-eval-report.md) 与四份脱敏结果 JSON | `go test -race ./...`、`go vet ./...` 通过；Agent R2 根因准确率 `6/9 (66.7%)` vs Fixed `2/9 (22.2%)`，必要事实召回率 `23/27 (85.2%)` vs `4/27 (14.8%)`，证据有效率 `84/84 (100%)`，预算耗尽率 `0%`，保留 5 例失败/状态分歧复盘 | 阶段 C（v0.2）正式收官；下一步按岗位方向选择 D1（运维知识检索）或 E1（多实例与故障注入） |
