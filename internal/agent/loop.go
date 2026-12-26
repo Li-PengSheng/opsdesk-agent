@@ -206,6 +206,8 @@ func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo i
 			requestTools = nil
 		}
 
+		// Trim only the outbound request copy: the in-memory history and recorder retain full outputs.
+		requestMessages, _ = TrimMessagesToBudget(requestMessages, defaultMaxContextBytes)
 		llmCtx, cancel := context.WithTimeout(ctx, llmCallTimeout)
 		response, err := l.llm.Chat(llmCtx, ChatRequest{
 			Messages:  requestMessages,
