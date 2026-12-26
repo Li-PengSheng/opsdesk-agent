@@ -7,9 +7,8 @@ import (
 	"time"
 )
 
-// RunFixedWorkflow executes one predetermined six-tool pass, then asks the same
-// report parser to validate a single final model response without tool access.
-// The caller's context should enforce the overall diagnosis deadline.
+// RunFixedWorkflow executes the fixed workflow with ticketID as a compatibility job scope.
+// Use RunFixedWorkflowForJob when the persisted job ID is available.
 func RunFixedWorkflow(
 	ctx context.Context,
 	llm LLMClient,
@@ -19,7 +18,20 @@ func RunFixedWorkflow(
 	serviceName string,
 	attemptNo int32,
 ) ([]byte, error) {
-	if llm == nil || registry == nil || recorder == nil || ticketID <= 0 || attemptNo <= 0 || serviceName == "" {
+	return RunFixedWorkflowForJob(ctx, llm, registry, recorder, ticketID, ticketID, serviceName, attemptNo)
+}
+
+// RunFixedWorkflowForJob runs the fixed six-step pass with facts bound to the persisted job and attempt.
+func RunFixedWorkflowForJob(
+	ctx context.Context,
+	llm LLMClient,
+	registry *Registry,
+	recorder StepRecorder,
+	jobID, ticketID int64,
+	serviceName string,
+	attemptNo int32,
+) ([]byte, error) {
+	if llm == nil || registry == nil || recorder == nil || jobID <= 0 || ticketID <= 0 || attemptNo <= 0 || serviceName == "" {
 		return nil, ErrInvalidLoopConfig
 	}
 
@@ -71,6 +83,7 @@ func RunFixedWorkflow(
 	}
 
 	succeededSteps := make(map[int]bool, len(steps))
+	factIndex := NewFactIndex(jobID, attemptNo)
 	observations := make([]toolObservation, 0, len(steps))
 
 	for i, step := range steps {
@@ -92,11 +105,17 @@ func RunFixedWorkflow(
 		recordedToolName, recordedInput, output, toolErr := registry.ExecuteAudited(toolCtx, call.Name, call.Arguments)
 		cancel()
 
-		status := stepStatusSuccess
+		var facts []Fact
 		if toolErr == nil && !json.Valid(output) {
 			toolErr = errInvalidToolOutput
 		}
+		if toolErr == nil {
+			output, facts, toolErr = attachExtractedFacts(int32(stepNo), recordedToolName, output)
+		}
+
+		status := stepStatusSuccess
 		if toolErr != nil {
+			facts = nil
 			status = stepStatusFailed
 			output = safeToolErrorOutput(toolErr)
 		}
@@ -116,6 +135,7 @@ func RunFixedWorkflow(
 		// Only durably recorded successes may support final report evidence.
 		if status == stepStatusSuccess {
 			succeededSteps[stepNo] = true
+			factIndex.RecordStep(jobID, attemptNo, int32(stepNo), status, facts)
 		}
 		observationStatus := "success"
 		if status == stepStatusFailed {
@@ -147,7 +167,7 @@ func RunFixedWorkflow(
 		return nil, ErrInvalidToolCall
 	}
 
-	report, err := parseDiagnosisReport(response.Content, succeededSteps)
+	report, err := parseDiagnosisReport(response.Content, succeededSteps, factIndex, jobID, attemptNo)
 	if err != nil {
 		return nil, err
 	}

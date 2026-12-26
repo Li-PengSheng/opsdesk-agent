@@ -91,10 +91,12 @@ type DiagnosisReport struct {
 	NeedsHumanConfirmation bool       `json:"needs_human_confirmation"`
 }
 
-// Evidence cites a tool step that actually ran in this diagnosis.
+// Evidence cites a successful tool step; Fact is populated only by resolving a model citation.
 type Evidence struct {
 	StepNo int    `json:"step_no"`
+	FactID string `json:"fact_id,omitempty"`
 	Detail string `json:"detail"`
+	Fact   *Fact  `json:"fact,omitempty"`
 }
 
 // Loop coordinates bounded LLM requests, allowlisted tools, and fenced step recording.
@@ -131,7 +133,7 @@ const systemPrompt = `你是只读故障诊断助手。
 最终必须只输出一个 JSON 对象，并且严格包含且仅包含以下字段：
 - summary：非空字符串。
 - suspected_root_cause：非空字符串。
-- evidence：数组；每项必须且只能包含 step_no（整数）和 detail（非空字符串），结构为 {"step_no": <整数>, "detail": "<非空字符串>"}。step_no 只能引用本次执行成功的工具步骤；失败的工具步骤只能说明调查受阻，不得作为事实证据。证据不足时使用空数组 []。
+- evidence：数组；有 facts 时优先只提交 {"step_no": <整数>, "fact_id": "<fact_id>"}；没有 facts 的兼容场景可提交 {"step_no": <整数>, "detail": "<非空字符串>"}。step_no 只能引用本次执行成功的工具步骤；失败的工具步骤只能说明调查受阻，不得作为事实证据。facts 的值和展示 detail 由程序回填，不要提交 fact 字段。证据不足时使用空数组 []。
 - recommended_actions：至少包含一个非空字符串的数组。
 - needs_human_confirmation：必填布尔值，只能是 true 或 false，不能省略或为 null。
 不要添加额外字段，不要输出 Markdown 代码块（尤其是带 json 标记的代码块），也不要在 JSON 前后输出任何其他文字。`
@@ -146,10 +148,16 @@ func initialMessages(ticketID int64) []Message {
 	}
 }
 
-// Run executes one bounded diagnosis. The parent context should enforce the overall 45-second job deadline.
-// A recorder error, including a lost lease, stops the loop before another model or tool call.
+// Run executes one bounded diagnosis, using ticketID as a compatibility job scope.
+// Call RunForJob when the persisted job ID is available.
 func (l *Loop) Run(ctx context.Context, ticketID int64, attemptNo int32) ([]byte, error) {
-	if l == nil || l.llm == nil || l.registry == nil || l.recorder == nil || ticketID <= 0 || attemptNo <= 0 {
+	return l.RunForJob(ctx, ticketID, ticketID, attemptNo)
+}
+
+// RunForJob executes one bounded diagnosis with facts scoped to the persisted job and attempt.
+// The parent context should enforce the overall deadline; recorder errors stop further work.
+func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo int32) ([]byte, error) {
+	if l == nil || l.llm == nil || l.registry == nil || l.recorder == nil || jobID <= 0 || ticketID <= 0 || attemptNo <= 0 {
 		return nil, ErrInvalidLoopConfig
 	}
 
@@ -162,6 +170,7 @@ func (l *Loop) Run(ctx context.Context, ticketID int64, attemptNo int32) ([]byte
 	succeededSteps := make(map[int]bool)
 	callHistory := make(map[string]toolCallHistory)
 	observations := make([]toolObservation, 0, MaxToolCalls)
+	factIndex := NewFactIndex(jobID, attemptNo)
 
 	for llmCalls := 0; llmCalls < MaxLLMCalls; llmCalls++ {
 		requestMessages := messages
@@ -190,7 +199,7 @@ func (l *Loop) Run(ctx context.Context, ticketID int64, attemptNo int32) ([]byte
 		}
 
 		if len(response.ToolCalls) == 0 {
-			report, err := parseDiagnosisReport(response.Content, succeededSteps)
+			report, err := parseDiagnosisReport(response.Content, succeededSteps, factIndex, jobID, attemptNo)
 			if err != nil {
 				return nil, err
 			}
@@ -243,11 +252,17 @@ func (l *Loop) Run(ctx context.Context, ticketID int64, attemptNo int32) ([]byte
 			}
 			duration := time.Since(startedAt).Milliseconds()
 
-			status := stepStatusSuccess
+			var facts []Fact
 			if toolErr == nil && !json.Valid(output) {
 				toolErr = errInvalidToolOutput
 			}
+			if toolErr == nil {
+				output, facts, toolErr = attachExtractedFacts(int32(executedSteps), recordedToolName, output)
+			}
+
+			status := stepStatusSuccess
 			if toolErr != nil {
+				facts = nil
 				status = stepStatusFailed
 				output = safeToolErrorOutput(toolErr)
 			}
@@ -269,6 +284,7 @@ func (l *Loop) Run(ctx context.Context, ticketID int64, attemptNo int32) ([]byte
 			// an unpersisted step can never be cited in the final report.
 			if status == stepStatusSuccess {
 				succeededSteps[executedSteps] = true
+				factIndex.RecordStep(jobID, attemptNo, int32(executedSteps), status, facts)
 			}
 			observationStatus := "success"
 			if status == stepStatusFailed {
@@ -364,16 +380,27 @@ func safeToolErrorOutput(err error) json.RawMessage {
 	return output
 }
 
-func parseDiagnosisReport(content string, succeededSteps map[int]bool) (DiagnosisReport, error) {
-	// Decode through a private wire type so a missing or null JSON boolean is
-	// distinguishable from an explicit false. Keep DiagnosisReport's exported
-	// bool field unchanged for callers and preserve its serialization contract.
+func parseDiagnosisReport(
+	content string,
+	succeededSteps map[int]bool,
+	factIndex *FactIndex,
+	jobID int64,
+	attemptNo int32,
+) (DiagnosisReport, error) {
+	// The private fact-free rawEvidence wire type is intentional: DisallowUnknownFields
+	// must reject a model-supplied "fact" object rather than trusting fabricated values.
+	type rawEvidence struct {
+		StepNo int    `json:"step_no"`
+		FactID string `json:"fact_id"`
+		Detail string `json:"detail"`
+	}
+	// Keep the boolean pointer only at the decode boundary so omitted/null differs from false.
 	var raw struct {
-		Summary                string     `json:"summary"`
-		SuspectedRootCause     string     `json:"suspected_root_cause"`
-		Evidence               []Evidence `json:"evidence"`
-		RecommendedActions     []string   `json:"recommended_actions"`
-		NeedsHumanConfirmation *bool      `json:"needs_human_confirmation"`
+		Summary                string        `json:"summary"`
+		SuspectedRootCause     string        `json:"suspected_root_cause"`
+		Evidence               []rawEvidence `json:"evidence"`
+		RecommendedActions     []string      `json:"recommended_actions"`
+		NeedsHumanConfirmation *bool         `json:"needs_human_confirmation"`
 	}
 
 	dec := json.NewDecoder(strings.NewReader(content))
@@ -388,8 +415,6 @@ func parseDiagnosisReport(content string, succeededSteps map[int]bool) (Diagnosi
 		return DiagnosisReport{}, fmt.Errorf("%w: trailing content", ErrInvalidDiagnosisReport)
 	}
 
-	// A pointer is nil for both omitted and null input, while an explicit false
-	// remains a non-nil pointer and is accepted without changing its value.
 	if raw.NeedsHumanConfirmation == nil {
 		return DiagnosisReport{}, fmt.Errorf("%w: needs_human_confirmation is required", ErrInvalidDiagnosisReport)
 	}
@@ -407,21 +432,53 @@ func parseDiagnosisReport(content string, succeededSteps map[int]bool) (Diagnosi
 			return DiagnosisReport{}, fmt.Errorf("%w: recommended action is empty", ErrInvalidDiagnosisReport)
 		}
 	}
-	for _, evidence := range raw.Evidence {
-		if !succeededSteps[evidence.StepNo] || strings.TrimSpace(evidence.Detail) == "" {
-			return DiagnosisReport{}, fmt.Errorf("%w: invalid evidence", ErrInvalidDiagnosisReport)
+
+	evidence := make([]Evidence, len(raw.Evidence))
+	citations := make([]FactCitation, 0, len(raw.Evidence))
+	citationPositions := make([]int, 0, len(raw.Evidence))
+	for idx, candidate := range raw.Evidence {
+		if candidate.FactID == "" {
+			// Legacy/mock reports without facts retain A1's successful-step + detail rule.
+			if !succeededSteps[candidate.StepNo] || strings.TrimSpace(candidate.Detail) == "" {
+				return DiagnosisReport{}, fmt.Errorf("%w: invalid evidence", ErrInvalidDiagnosisReport)
+			}
+			evidence[idx] = Evidence{StepNo: candidate.StepNo, Detail: candidate.Detail}
+			continue
 		}
-	}
-	if raw.Evidence == nil {
-		raw.Evidence = []Evidence{}
+		citations = append(citations, FactCitation{StepNo: candidate.StepNo, FactID: candidate.FactID})
+		citationPositions = append(citationPositions, idx)
 	}
 
-	// Convert the validated wire representation back to the stable public type.
+	if len(citations) > 0 {
+		resolved, err := factIndex.ResolveCitations(jobID, attemptNo, citations)
+		if err != nil {
+			return DiagnosisReport{}, err
+		}
+		for idx, fact := range resolved {
+			factCopy := fact
+			position := citationPositions[idx]
+			evidence[position] = Evidence{
+				StepNo: citations[idx].StepNo,
+				FactID: citations[idx].FactID,
+				Detail: formatFactEvidenceDetail(fact),
+				Fact:   &factCopy,
+			}
+		}
+	}
+
 	return DiagnosisReport{
 		Summary:                raw.Summary,
 		SuspectedRootCause:     raw.SuspectedRootCause,
-		Evidence:               raw.Evidence,
+		Evidence:               evidence,
 		RecommendedActions:     raw.RecommendedActions,
 		NeedsHumanConfirmation: *raw.NeedsHumanConfirmation,
 	}, nil
+}
+
+func formatFactEvidenceDetail(fact Fact) string {
+	label := fact.Name
+	if fact.Service != "" {
+		label = fact.Service + " " + label
+	}
+	return label + "=" + fact.FormatValue()
 }

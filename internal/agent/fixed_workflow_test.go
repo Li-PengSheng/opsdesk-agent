@@ -115,6 +115,64 @@ func TestRunFixedWorkflowExecutesSixStepsInOrder(t *testing.T) {
 
 // A failed fixed step remains visible to the final model as a safe tool error,
 // but the shared parser must still reject a report that cites that step.
+// This regression test keeps the fixed comparator on the same fact citation and backfill path as Loop.RunForJob.
+func TestRunFixedWorkflowInjectsAndResolvesFacts(t *testing.T) {
+	const finalReport = `{"summary":"pool pressure","suspected_root_cause":"postgres pool saturation","evidence":[{"step_no":2,"fact_id":"s2_f1"}],"recommended_actions":["inspect pool limits"],"needs_human_confirmation":true}`
+	tools := make([]Tool, 0, len(fixedWorkflowToolNames))
+	for _, name := range fixedWorkflowToolNames {
+		result := json.RawMessage(`{"ok":true}`)
+		if name == "query_service_metrics" {
+			result = json.RawMessage(`{"source":"fixture","service_name":"postgres","window":"15m","metrics":{"connection_pool_usage_percent":99}}`)
+		}
+		tools = append(tools, loopFixtureTool{name: name, result: result})
+	}
+	var records []StepRecord
+	llm := NewScriptedMockLLMClient([]MockStep{
+		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
+			var summary observationSummary
+			if err := json.Unmarshal([]byte(req.Messages[2].Content), &summary); err != nil {
+				t.Fatalf("decode fixed observations: %v", err)
+			}
+			var metricOutput struct {
+				Facts []Fact `json:"facts"`
+			}
+			if err := json.Unmarshal(summary.Steps[1].Output, &metricOutput); err != nil {
+				t.Fatalf("decode metric output: %v", err)
+			}
+			if len(metricOutput.Facts) != 1 || metricOutput.Facts[0].FactID != "s2_f1" {
+				t.Errorf("fixed metric facts = %+v", metricOutput.Facts)
+			}
+			return ChatResponse{Content: finalReport}, nil
+		},
+	})
+	result, err := RunFixedWorkflowForJob(context.Background(), llm, NewRegistry(tools...), func(_ context.Context, record StepRecord) error {
+		records = append(records, record)
+		return nil
+	}, 701, 42, "postgres", 2)
+	if err != nil {
+		t.Fatalf("RunFixedWorkflow() error = %v", err)
+	}
+	if len(records) != len(fixedWorkflowToolNames) || records[1].Status != stepStatusSuccess {
+		t.Fatalf("fixed records = %+v", records)
+	}
+	var audited struct {
+		Facts []Fact `json:"facts"`
+	}
+	if err := json.Unmarshal(records[1].OutputJSON, &audited); err != nil {
+		t.Fatal(err)
+	}
+	if len(audited.Facts) != 1 || audited.Facts[0].FactID != "s2_f1" {
+		t.Errorf("audited fixed facts = %+v", audited.Facts)
+	}
+	var report DiagnosisReport
+	if err := json.Unmarshal(result, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Evidence) != 1 || report.Evidence[0].Fact == nil || report.Evidence[0].Fact.FormatValue() != "99%" {
+		t.Errorf("resolved fixed evidence = %+v", report.Evidence)
+	}
+}
+
 func TestRunFixedWorkflowExcludesFailedStepFromEvidence(t *testing.T) {
 	llm := NewScriptedMockLLMClient([]MockStep{
 		func(_ context.Context, req ChatRequest) (ChatResponse, error) {

@@ -114,6 +114,201 @@ func TestLoopRunRecordsToolAndReturnsValidatedReport(t *testing.T) {
 	}
 }
 
+// This regression test verifies facts are persisted and shown to the model before a citation is resolved.
+func TestLoopRunForJobInjectsAndResolvesFactCitation(t *testing.T) {
+	const reportJSON = `{"summary":"pool pressure","suspected_root_cause":"postgres pool saturation","evidence":[{"step_no":4,"fact_id":"s4_f1"}],"recommended_actions":["inspect pool limits"],"needs_human_confirmation":true}`
+	result, records, finalMessages, err := runFactCitationLoop(t, reportJSON, false)
+	if err != nil {
+		t.Fatalf("RunForJob() error = %v", err)
+	}
+	if len(records) != 4 || records[3].Status != stepStatusSuccess {
+		t.Fatalf("step records = %+v", records)
+	}
+
+	var output struct {
+		Facts []Fact `json:"facts"`
+	}
+	if err := json.Unmarshal(records[3].OutputJSON, &output); err != nil {
+		t.Fatalf("decode audited output: %v", err)
+	}
+	if len(output.Facts) != 1 || output.Facts[0].FactID != "s4_f1" || output.Facts[0].FormatValue() != "99%" {
+		t.Errorf("audited facts = %+v", output.Facts)
+	}
+	if len(finalMessages) == 0 || finalMessages[len(finalMessages)-1].Role != "tool" {
+		t.Fatalf("final conversation messages = %+v", finalMessages)
+	}
+	var toolOutput struct {
+		Facts []Fact `json:"facts"`
+	}
+	if err := json.Unmarshal([]byte(finalMessages[len(finalMessages)-1].Content), &toolOutput); err != nil {
+		t.Fatalf("decode model tool output: %v", err)
+	}
+	if len(toolOutput.Facts) != 1 || toolOutput.Facts[0].FactID != "s4_f1" {
+		t.Errorf("model-visible facts = %+v", toolOutput.Facts)
+	}
+
+	var report DiagnosisReport
+	if err := json.Unmarshal(result, &report); err != nil {
+		t.Fatalf("decode final report: %v", err)
+	}
+	if len(report.Evidence) != 1 {
+		t.Fatalf("report evidence = %+v", report.Evidence)
+	}
+	evidence := report.Evidence[0]
+	if evidence.StepNo != 4 || evidence.FactID != "s4_f1" || evidence.Fact == nil {
+		t.Fatalf("resolved evidence = %+v", evidence)
+	}
+	if evidence.Fact.Value != float64(99) || evidence.Fact.Unit != "%" || !strings.Contains(evidence.Detail, "postgres connection_pool_usage_percent=99%") {
+		t.Errorf("backfilled evidence = %+v", evidence)
+	}
+}
+
+// This regression test ensures only the in-memory resolver can create the Fact payload in a report.
+func TestLoopRunForJobRejectsInvalidFactCitationsAndForgedFacts(t *testing.T) {
+	tests := []struct {
+		name       string
+		reportJSON string
+		failStep4  bool
+	}{
+		{
+			name:       "nonexistent fact ID",
+			reportJSON: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":4,"fact_id":"s4_f99"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+		},
+		{
+			name:       "fact ID from another step",
+			reportJSON: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":4,"fact_id":"s2_f1"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+		},
+		{
+			name:       "failed step fact ID",
+			reportJSON: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":4,"fact_id":"s4_f1"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			failStep4:  true,
+		},
+		{
+			name:       "duplicate citation",
+			reportJSON: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":4,"fact_id":"s4_f1"},{"step_no":4,"fact_id":"s4_f1"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+		},
+		{
+			name:       "model-supplied fact object",
+			reportJSON: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":4,"fact_id":"s4_f1","fact":{"fact_id":"s4_f1","kind":"metric","name":"connection_pool_usage_percent","value":1,"unit":"%","source":"fixture"}}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, records, _, err := runFactCitationLoop(t, tc.reportJSON, tc.failStep4)
+			if !errors.Is(err, ErrInvalidDiagnosisReport) {
+				t.Fatalf("RunForJob() error = %v, want ErrInvalidDiagnosisReport", err)
+			}
+			if len(records) != 4 {
+				t.Fatalf("record count = %d, want 4", len(records))
+			}
+			if tc.failStep4 && records[3].Status != stepStatusFailed {
+				t.Errorf("step 4 record = %+v, want failed status", records[3])
+			}
+		})
+	}
+}
+
+// Injected facts must obey the same output cap as the original tool result.
+func TestLoopRunRejectsFactAttachmentOverOutputLimit(t *testing.T) {
+	var oversizedAttached json.RawMessage
+	for paddingSize := maxToolResultBytes; paddingSize >= 0; paddingSize-- {
+		candidate := json.RawMessage(fmt.Sprintf(
+			`{"source":"fixture","service_name":"postgres","window":"15m","metrics":{"connection_pool_usage_percent":99},"padding":%q}`,
+			strings.Repeat("x", paddingSize),
+		))
+		if len(candidate) > maxToolResultBytes {
+			continue
+		}
+		facts := ExtractStepFacts(1, "query_service_metrics", candidate)
+		attached, err := AttachFactsToToolOutput(candidate, facts)
+		if err == nil && len(attached) > maxToolResultBytes {
+			oversizedAttached = candidate
+			break
+		}
+	}
+	if len(oversizedAttached) == 0 {
+		t.Fatal("could not construct output that fits before facts but exceeds limit after injection")
+	}
+
+	llm := NewScriptedMockLLMClient([]MockStep{
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			return ChatResponse{ToolCalls: []ToolCall{{
+				ID: "metrics", Name: "query_service_metrics", Arguments: json.RawMessage(`{}`),
+			}}}, nil
+		},
+		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
+			if got := req.Messages[len(req.Messages)-1].Content; got != `{"error":"tool result exceeds size limit"}` {
+				t.Errorf("oversized fact output returned to model = %q", got)
+			}
+			return ChatResponse{Content: `{"summary":"summary","suspected_root_cause":"uncertain","evidence":[],"recommended_actions":["investigate"],"needs_human_confirmation":true}`}, nil
+		},
+	})
+	var records []StepRecord
+	loop, err := NewLoop(llm, NewRegistry(loopFixtureTool{
+		name:   "query_service_metrics",
+		result: oversizedAttached,
+	}), func(_ context.Context, record StepRecord) error {
+		records = append(records, record)
+		return nil
+	}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loop.RunForJob(context.Background(), 701, 42, 8); err != nil {
+		t.Fatalf("RunForJob() error = %v", err)
+	}
+	if len(records) != 1 || records[0].Status != stepStatusFailed || string(records[0].OutputJSON) != `{"error":"tool result exceeds size limit"}` {
+		t.Errorf("oversized fact step = %+v", records)
+	}
+}
+
+func runFactCitationLoop(t *testing.T, reportJSON string, failMetrics bool) ([]byte, []StepRecord, []Message, error) {
+	t.Helper()
+	metricsErr := error(nil)
+	if failMetrics {
+		metricsErr = context.DeadlineExceeded
+	}
+	registry := NewRegistry(
+		loopFixtureTool{name: "step-one", result: json.RawMessage(`{"ok":true}`)},
+		loopFixtureTool{name: "step-two", result: json.RawMessage(`{"ok":true}`)},
+		loopFixtureTool{name: "step-three", result: json.RawMessage(`{"ok":true}`)},
+		loopFixtureTool{
+			name:   "query_service_metrics",
+			result: json.RawMessage(`{"source":"fixture","service_name":"postgres","window":"15m","metrics":{"connection_pool_usage_percent":99}}`),
+			err:    metricsErr,
+		},
+	)
+	calls := []ToolCall{
+		{ID: "step-1", Name: "step-one", Arguments: json.RawMessage(`{}`)},
+		{ID: "step-2", Name: "step-two", Arguments: json.RawMessage(`{}`)},
+		{ID: "step-3", Name: "step-three", Arguments: json.RawMessage(`{}`)},
+		{ID: "step-4", Name: "query_service_metrics", Arguments: json.RawMessage(`{}`)},
+	}
+	var finalMessages []Message
+	llm := NewScriptedMockLLMClient([]MockStep{
+		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
+			if !strings.Contains(req.Messages[0].Content, "fact_id") {
+				t.Errorf("system prompt does not explain fact citations: %q", req.Messages[0].Content)
+			}
+			return ChatResponse{ToolCalls: calls}, nil
+		},
+		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
+			finalMessages = append([]Message(nil), req.Messages...)
+			return ChatResponse{Content: reportJSON}, nil
+		},
+	})
+	var records []StepRecord
+	loop, err := NewLoop(llm, registry, func(_ context.Context, record StepRecord) error {
+		records = append(records, record)
+		return nil
+	}, 128)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	result, err := loop.RunForJob(context.Background(), 701, 42, 8)
+	return result, records, finalMessages, err
+}
+
 func TestLoopRunNormalizesValidToolInput(t *testing.T) {
 	tests := []struct {
 		name      string

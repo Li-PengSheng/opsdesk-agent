@@ -101,7 +101,7 @@ func run() error {
 		if err != nil {
 			return nil, err
 		}
-		return loop.Run(ctx, job.TicketID, job.Attempt)
+		return loop.RunForJob(ctx, job.ID, job.TicketID, job.Attempt)
 	}
 
 	jobConsumer := service.NewJobConsumer(
