@@ -91,6 +91,7 @@ func run() error {
 	v1.GET("/jobs/:id", jobHandler.GetByID)
 	v1.GET("/jobs/:id/steps", jobHandler.ListSteps)
 	v1.GET("/jobs/:id/report", jobHandler.GetReport)
+	v1.GET("/jobs/:id/trace", jobHandler.GetTrace)
 
 	return r.Run(cfg.HTTPAddr)
 }

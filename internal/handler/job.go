@@ -85,6 +85,7 @@ type jobStepResponse struct {
 	JobID      int64           `json:"job_id"`
 	AttemptNo  int32           `json:"attempt_no"`
 	StepNo     int32           `json:"step_no"`
+	EventSeq   int32           `json:"event_seq"`
 	ToolName   string          `json:"tool_name"`
 	InputJSON  json.RawMessage `json:"input_json"`
 	OutputJSON json.RawMessage `json:"output_json"`
@@ -146,7 +147,7 @@ func (h *JobHandler) ListSteps(c *gin.Context) {
 	response := make([]jobStepResponse, 0, len(steps))
 	for _, step := range steps {
 		response = append(response, jobStepResponse{
-			ID: step.ID, JobID: step.JobID, AttemptNo: step.AttemptNo, StepNo: step.StepNo,
+			ID: step.ID, JobID: step.JobID, AttemptNo: step.AttemptNo, StepNo: step.StepNo, EventSeq: step.EventSeq,
 			ToolName:   step.ToolName,
 			InputJSON:  append(json.RawMessage(nil), step.InputJSON...),
 			OutputJSON: append(json.RawMessage(nil), step.OutputJSON...),
@@ -154,6 +155,26 @@ func (h *JobHandler) ListSteps(c *gin.Context) {
 		})
 	}
 	c.JSON(http.StatusOK, response)
+}
+
+// GetTrace returns an owner-scoped, ordered timeline of safe model metadata and sanitized tool steps.
+func (h *JobHandler) GetTrace(c *gin.Context) {
+	userID, ok := middleware.UserID(c)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	jobID, ok := parseJobID(c)
+	if !ok {
+		return
+	}
+
+	trace, err := h.svc.GetTrace(c.Request.Context(), userID, jobID)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, trace)
 }
 
 // GetReport returns the completed diagnosis JSON after the service verifies ownership and success status.

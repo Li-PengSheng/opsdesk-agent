@@ -58,6 +58,7 @@ func run() error {
 
 	jobRepo := repo.NewJobRepo(pool)
 	jobStepRepo := repo.NewJobStepRepo(pool)
+	jobLLMCallRepo := repo.NewJobLLMCallRepo(pool)
 	var openAIClient agent.LLMClient
 	if cfg.LLMMode == "openai" {
 		openAIClient = agent.NewOpenAIClient(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, nil)
@@ -89,6 +90,7 @@ func run() error {
 			return jobStepRepo.InsertStepFenced(recordCtx, job.ID, job.RunToken, repo.JobStep{
 				AttemptNo:  rec.AttemptNo,
 				StepNo:     rec.StepNo,
+				EventSeq:   rec.EventSeq,
 				ToolName:   rec.ToolName,
 				InputJSON:  append([]byte(nil), rec.InputJSON...),
 				OutputJSON: append([]byte(nil), rec.OutputJSON...),
@@ -101,6 +103,14 @@ func run() error {
 		if err != nil {
 			return nil, err
 		}
+		loop.SetLLMCallRecorder(func(recordCtx context.Context, rec agent.LLMCallRecord) error {
+			return jobLLMCallRepo.InsertCallFenced(recordCtx, job.ID, job.RunToken, repo.JobLLMCall{
+				AttemptNo: rec.AttemptNo, CallNo: rec.CallNo, EventSeq: rec.EventSeq,
+				Model: rec.Model, PromptVersion: rec.PromptVersion, DurationMS: rec.DurationMS,
+				PromptTokens: rec.PromptTokens, CompletionTokens: rec.CompletionTokens,
+				FinishReason: rec.FinishReason, ErrorCategory: rec.ErrorCategory,
+			})
+		})
 		return loop.RunForJob(ctx, job.ID, job.TicketID, job.Attempt)
 	}
 

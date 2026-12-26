@@ -211,6 +211,7 @@ CREATE TABLE job_steps (
     job_id       BIGINT NOT NULL REFERENCES diagnosis_jobs(id),
     attempt_no   INT NOT NULL,
     step_no      INT NOT NULL,
+    event_seq    INT NOT NULL DEFAULT 0, -- 000002 增加；0 表示迁移前的历史事件
     tool_name    VARCHAR(64) NOT NULL,
     input_json   JSONB NOT NULL,
     output_json  JSONB NOT NULL,
@@ -240,6 +241,34 @@ CREATE TABLE outbox_events (
 
 CREATE INDEX idx_outbox_publish ON outbox_events (status, available_at, id);
 ```
+
+### 4.6 `job_llm_calls`（安全的模型调用元数据）
+
+`000002_job_llm_calls` 为 `job_steps` 增加 `event_seq INT NOT NULL DEFAULT 0`，历史步骤保留 0；并创建以下表。LLM 调用记录只存请求序号、模型/Prompt 版本、耗时、provider usage、finish reason 与安全错误类别，不存 prompt/message 内容、私有推理或认证头。
+
+```sql
+CREATE TABLE job_llm_calls (
+    id                 BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    job_id             BIGINT NOT NULL REFERENCES diagnosis_jobs(id),
+    attempt_no         INT NOT NULL CHECK (attempt_no > 0),
+    call_no            INT NOT NULL CHECK (call_no > 0),
+    event_seq          INT NOT NULL CHECK (event_seq > 0),
+    model              TEXT NOT NULL,
+    prompt_version     VARCHAR(32) NOT NULL,
+    duration_ms        INT NOT NULL CHECK (duration_ms >= 0),
+    prompt_tokens      INT,
+    completion_tokens  INT,
+    finish_reason      TEXT NOT NULL,
+    error_category     VARCHAR(64) NOT NULL,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uk_job_llm_calls_call UNIQUE (job_id, attempt_no, call_no)
+);
+
+CREATE INDEX idx_job_llm_calls_timeline
+    ON job_llm_calls (job_id, attempt_no, event_seq);
+```
+
+Token 列为 `NULL` 表示 provider 未报告用量，读取必须输出 JSON `null`，不得默认补 0。回滚顺序为先 `DROP TABLE job_llm_calls`，再移除 `job_steps.event_seq`；down migration 会删除这次新增的 LLM trace 行与事件序号，执行前需确认可丢弃该诊断追踪数据。原有 `job_steps` 与 `diagnosis_jobs` 数据不删除。
 
 ---
 
@@ -391,9 +420,23 @@ v0.2 状态规则：`SUPPORTED` 至少引用一条当前观测事实；`SUSPECTE
 
 历史终态 `diagnosis_jobs.result` 不迁移、不重写、不补造版本、状态、原因码或 fact ID。该列为 PostgreSQL `JSONB`：它保留 JSON 值，但不保证保留写入时的空白或键顺序。缓存 miss 路径将数据库驱动返回的 JSONB 表示直接写入缓存并返回；缓存 hit 路径直接返回同一缓存字节，因此旧报告两种读取路径必须逐字节一致，且不得增补新字段。新旧报告按字段是否出现区分，不根据读取时间或缓存路径改变结构。
 
+### 6.11 C3 上下文压缩与消息预算
+
+发往模型的消息副本按 JSON 编码后的字节数统计，默认预算为 16 KiB；统计原始 `RawBytes` 与处理后的 `CompactedBytes`。预算处理不得修改 `job_steps` 中完整审计输入/输出。日志按 `(pattern, instance_group)` 确定性合并，累加 count、时间戳去重并最多保留最早和最晚两个样本；Top-K 默认 8，`timeout`、`pool`、`5xx`、`oom`、`refused`、`error` 等关键模式优先于普通模式，其余按 count 降序及稳定文本顺序选择。
+
+超预算时始终保留 system 与首条 user。先压缩较早工具结果中的日志组，再将含 `facts` 的工具 JSON 精简为 `source`、`service_name`、`compacted: true` 和完整 `facts` 数组。若仍超预算，只能整组移除较早的 assistant `tool_calls` 请求及其所有匹配的 tool 回复；禁止拆散 `tool_call_id` 配对，并保留最新完整工具轮次以便模型看到最近的工具结果。若固定消息、完整 facts 与最新轮次本身仍超过预算，则统计实际大小并尽力保留这些不可拆分内容。压缩和裁剪仅影响本次模型请求副本，完整历史仍留在 Loop 内存供审计、后续逻辑使用。
+
+### 6.12 C4 轻量调用追踪
+
+每次 LLM Chat 返回（成功、超时或错误）都写一条 `job_llm_calls` 安全元数据记录；`call_no` 在 attempt 内递增，`event_seq` 与同 attempt 的 `job_steps.event_seq` 共用从 1 开始的单调序号，按 LLM 返回、工具步骤实际顺序交替分配。LLM recorder 写入失败（包括 lease 丢失）立即终止本轮，不执行返回的工具调用。错误只记录固定 `error_category`，不持久化原始错误、prompt 或模型私有推理。
+
+`GET /api/v1/jobs/:id/trace` 先按当前用户验证 job 所有权；不存在或其他用户的 job 均返回 404。成功响应为 `{"job_id": <id>, "events": [...]}`；事件按 `attempt_no ASC`、`event_seq ASC` 排序，并用 `type` 区分 `llm_call` 与 `tool_step`，相应数据分别置于 `llm_call` 或 `step` 字段。新记录依赖正数 `event_seq`；历史 `event_seq = 0` 的步骤置于该 attempt 的正序事件之前，并按 `created_at ASC`、`step_no ASC` 排序。Token 缺失以 JSON `null` 返回。现有 `/steps` 仍保留完整脱敏输入/输出审计，并新增返回 `event_seq`。
+
 ---
 
-## 七、REST API 契约（8 个核心接口）
+---
+
+## 七、REST API 契约（9 个核心接口）
 
 所有接口均需 Header：`X-API-Key: <key>`（映射为 `ctx.UserID`）。所有单资源查询/修改必须校验 `user_id` 归属，无效密钥 401、越权资源统一 404、非法状态流转 409、限流 429，输入长度限制。PATCH 仅允许 OPEN → IN_PROGRESS → RESOLVED 或同状态重放。禁止删除，保留审计；limit 默认 20 最大 100，offset 非负，按 created_at DESC, id DESC 排序。
 
@@ -407,6 +450,7 @@ v0.2 状态规则：`SUPPORTED` 至少引用一条当前观测事实；`SUSPECTE
 | `GET` | `/api/v1/jobs/:id` | 查询任务状态（`PENDING` / `RUNNING` / `SUCCEEDED` / `FAILED`） |
 | `GET` | `/api/v1/jobs/:id/steps` | 查询 Agent 工具调用审计步骤 |
 | `GET` | `/api/v1/jobs/:id/report` | 获取最终诊断报告（先校验归属；未成功返回 409） |
+| `GET` | `/api/v1/jobs/:id/trace` | 获取 LLM 调用与工具步骤的共享 EventSeq 时间线（先校验归属；其他用户与不存在 job 均返回 404） |
 
 ---
 

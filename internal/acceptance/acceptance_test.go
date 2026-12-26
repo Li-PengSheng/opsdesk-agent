@@ -3,6 +3,7 @@
 package acceptance
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -149,12 +150,17 @@ func newIsolatedAcceptanceEnv(t *testing.T, base *acceptanceEnv) *acceptanceEnv 
 	}
 	t.Cleanup(pool.Close)
 
-	migration, err := os.ReadFile("../../db/migrations/000001_init.up.sql")
-	if err != nil {
-		t.Fatalf("read PostgreSQL migration: %v", err)
-	}
-	if _, err := pool.Exec(ctx, string(migration)); err != nil {
-		t.Fatalf("migrate isolated PostgreSQL schema: %v", err)
+	for _, migrationName := range []string{
+		"000001_init.up.sql",
+		"000002_job_llm_calls.up.sql",
+	} {
+		migration, err := os.ReadFile("../../db/migrations/" + migrationName)
+		if err != nil {
+			t.Fatalf("read PostgreSQL migration %s: %v", migrationName, err)
+		}
+		if _, err := pool.Exec(ctx, string(migration)); err != nil {
+			t.Fatalf("apply PostgreSQL migration %s to isolated schema: %v", migrationName, err)
+		}
 	}
 
 	ticketRepo := repo.NewTicketRepo(pool)
@@ -197,6 +203,7 @@ func newAcceptanceRouter(env *acceptanceEnv, redisClient *redis.Client) *gin.Eng
 	v1.GET("/jobs/:id", jobHandler.GetByID)
 	v1.GET("/jobs/:id/steps", jobHandler.ListSteps)
 	v1.GET("/jobs/:id/report", jobHandler.GetReport)
+	v1.GET("/jobs/:id/trace", jobHandler.GetTrace)
 	return router
 }
 
@@ -575,6 +582,73 @@ func TestAcceptance_WorkerCrashLeaseRecovery(t *testing.T) {
 	}
 }
 
+func TestAcceptance_LegacyReportCacheMissHitBytesMatch(t *testing.T) {
+	env := newAcceptanceEnv(t)
+	suffix := newSuffix(t)
+	userID := env.createUser(t, suffix)
+	ticket := env.createTicket(t, userID, "legacy-report-cache")
+	jobID := env.createPendingJob(t, userID, ticket, "legacy-report-"+suffix)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	token := "00000000-0000-4000-8000-000000000005"
+	if _, err := env.job.ClaimJob(ctx, jobID, 0, token, 60*time.Second); err != nil {
+		t.Fatalf("claim legacy report job: %v", err)
+	}
+	// JSONB preserves the report value, not its original whitespace or key order.
+	// The compatibility contract is byte identity between the DB-backed miss response
+	// and the exact representation subsequently stored and returned by the cache.
+	legacyReport := []byte(`{ "summary": "legacy", "suspected_root_cause": "unknown", "evidence": [], "recommended_actions": ["verify"], "needs_human_confirmation": true }`)
+	if updated, err := env.job.CompleteJob(ctx, jobID, token, legacyReport); err != nil || !updated {
+		t.Fatalf("complete legacy report job = updated %v, err %v", updated, err)
+	}
+
+	redisClient := cache.NewClient(env.cfg.RedisAddr, env.cfg.RedisPassword)
+	cacheKey := "opsdesk:report:job:" + strconv.FormatInt(jobID, 10)
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Second)
+		defer cleanupCancel()
+		_ = redisClient.Del(cleanupCtx, cacheKey).Err()
+		_ = redisClient.Close()
+	})
+	if err := redisClient.Del(ctx, cacheKey).Err(); err != nil {
+		t.Fatalf("clear legacy report cache before miss: %v", err)
+	}
+
+	router := newAcceptanceRouter(env, redisClient)
+	reportPath := "/api/v1/jobs/" + strconv.FormatInt(jobID, 10) + "/report"
+	missResponse := requestAs(router, http.MethodGet, reportPath, acceptanceAPIKey(suffix), "", "")
+	if missResponse.Code != http.StatusOK {
+		t.Fatalf("report cache-miss status = %d, want 200; body %s", missResponse.Code, missResponse.Body.String())
+	}
+
+	cachedBytes, err := redisClient.Get(ctx, cacheKey).Bytes()
+	if err != nil {
+		t.Fatalf("read report populated after cache miss: %v", err)
+	}
+	if !bytes.Equal(missResponse.Body.Bytes(), cachedBytes) {
+		t.Fatalf("cache-miss response differs from cached bytes:\nresponse: %s\ncache: %s", missResponse.Body.Bytes(), cachedBytes)
+	}
+
+	hitResponse := requestAs(router, http.MethodGet, reportPath, acceptanceAPIKey(suffix), "", "")
+	if hitResponse.Code != http.StatusOK {
+		t.Fatalf("report cache-hit status = %d, want 200; body %s", hitResponse.Code, hitResponse.Body.String())
+	}
+	if !bytes.Equal(missResponse.Body.Bytes(), hitResponse.Body.Bytes()) {
+		t.Fatalf("legacy report differs between cache miss and hit:\nmiss: %s\nhit: %s", missResponse.Body.Bytes(), hitResponse.Body.Bytes())
+	}
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(hitResponse.Body.Bytes(), &fields); err != nil {
+		t.Fatalf("decode cached legacy report: %v", err)
+	}
+	for _, field := range []string{"report_version", "diagnosis_status", "cause_code"} {
+		if _, exists := fields[field]; exists {
+			t.Errorf("legacy report unexpectedly gained %q", field)
+		}
+	}
+}
+
 func TestAcceptance_CrossUserAccessDenied(t *testing.T) {
 	env := newAcceptanceEnv(t)
 	aliceSuffix, bobSuffix := newSuffix(t), newSuffix(t)
@@ -624,6 +698,7 @@ func TestAcceptance_CrossUserAccessDenied(t *testing.T) {
 		{"job status", http.MethodGet, "/api/v1/jobs/" + jobPath, "", ""},
 		{"job steps", http.MethodGet, "/api/v1/jobs/" + jobPath + "/steps", "", ""},
 		{"cached report", http.MethodGet, "/api/v1/jobs/" + jobPath + "/report", "", ""},
+		{"trace", http.MethodGet, "/api/v1/jobs/" + jobPath + "/trace", "", ""},
 	}
 	for _, test := range requests {
 		response := requestAs(router, test.method, test.path, acceptanceAPIKey(bobSuffix), test.body, test.idemKey)
@@ -727,11 +802,50 @@ func TestAcceptance_MQAndRedisFaultTolerance(t *testing.T) {
 	}
 }
 
-func TestAcceptance_LLMTimeoutAutoRetry(t *testing.T) {
+// TestAcceptance_InsertLLMCallFencedRejectsLostLease prevents stale or expired workers from writing trace rows.
+func TestAcceptance_InsertLLMCallFencedRejectsLostLease(t *testing.T) {
 	env := newAcceptanceEnv(t)
 	userID := env.createUser(t, newSuffix(t))
-	ticket := env.createTicket(t, userID, "llm-retry")
+	ticket := env.createTicket(t, userID, "llm-call-fence")
+	jobID := env.createPendingJob(t, userID, ticket, "llm-call-fence-"+newSuffix(t))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	runToken := "00000000-0000-4000-8000-000000000011"
+	claimed, err := env.job.ClaimJob(ctx, jobID, 0, runToken, 60*time.Second)
+	if err != nil {
+		t.Fatalf("claim fenced trace job: %v", err)
+	}
+
+	calls := repo.NewJobLLMCallRepo(env.pool)
+	call := repo.JobLLMCall{
+		AttemptNo: claimed.Attempt, CallNo: 1, EventSeq: 1,
+		Model: "test-model", PromptVersion: "v0.2", DurationMS: 1,
+		FinishReason: "stop", ErrorCategory: "",
+	}
+	wrongToken := "00000000-0000-4000-8000-000000000012"
+	if err := calls.InsertCallFenced(ctx, jobID, wrongToken, call); !errors.Is(err, repo.ErrJobLeaseLost) {
+		t.Fatalf("InsertCallFenced with stale token error = %v, want ErrJobLeaseLost", err)
+	}
+	if _, err := env.pool.Exec(ctx, `UPDATE diagnosis_jobs SET lease_until = NOW() - INTERVAL '1 second' WHERE id = $1`, jobID); err != nil {
+		t.Fatalf("expire trace job lease: %v", err)
+	}
+	if err := calls.InsertCallFenced(ctx, jobID, runToken, call); !errors.Is(err, repo.ErrJobLeaseLost) {
+		t.Fatalf("InsertCallFenced with expired lease error = %v, want ErrJobLeaseLost", err)
+	}
+	var count int
+	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM job_llm_calls WHERE job_id = $1`, jobID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("stale lease inserted %d LLM call rows, want none", count)
+	}
+}
+
+func TestAcceptance_LLMTimeoutAutoRetry(t *testing.T) {
+	env := newAcceptanceEnv(t)
 	suffix := newSuffix(t)
+	userID := env.createUser(t, suffix)
+	ticket := env.createTicket(t, userID, "llm-retry")
 	job, err := env.jobs.SubmitDiagnosis(context.Background(), userID, ticket.ID, "retry-"+suffix, []byte(`{}`))
 	if err != nil {
 		t.Fatalf("submit diagnosis: %v", err)
@@ -739,6 +853,7 @@ func TestAcceptance_LLMTimeoutAutoRetry(t *testing.T) {
 	_, publisherCh, queue := env.openQueue(t)
 
 	var llmCalls atomic.Int32
+	llmCallRepo := repo.NewJobLLMCallRepo(env.pool)
 	mockLLM := agent.NewScriptedMockLLMClient([]agent.MockStep{
 		func(context.Context, agent.ChatRequest) (agent.ChatResponse, error) {
 			llmCalls.Add(1)
@@ -767,7 +882,7 @@ func TestAcceptance_LLMTimeoutAutoRetry(t *testing.T) {
 		registry := agent.NewRegistry(agent.NewGetTicketTool(claimed.TicketID, claimed.TicketSnapshot))
 		recorder := func(recordCtx context.Context, rec agent.StepRecord) error {
 			return env.steps.InsertStepFenced(recordCtx, claimed.ID, claimed.RunToken, repo.JobStep{
-				AttemptNo: rec.AttemptNo, StepNo: rec.StepNo, ToolName: rec.ToolName,
+				AttemptNo: rec.AttemptNo, StepNo: rec.StepNo, EventSeq: rec.EventSeq, ToolName: rec.ToolName,
 				InputJSON: append([]byte(nil), rec.InputJSON...), OutputJSON: append([]byte(nil), rec.OutputJSON...),
 				Status: rec.Status, DurationMS: rec.DurationMS,
 			})
@@ -776,6 +891,14 @@ func TestAcceptance_LLMTimeoutAutoRetry(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
+		loop.SetLLMCallRecorder(func(recordCtx context.Context, rec agent.LLMCallRecord) error {
+			return llmCallRepo.InsertCallFenced(recordCtx, claimed.ID, claimed.RunToken, repo.JobLLMCall{
+				AttemptNo: rec.AttemptNo, CallNo: rec.CallNo, EventSeq: rec.EventSeq,
+				Model: rec.Model, PromptVersion: rec.PromptVersion, DurationMS: rec.DurationMS,
+				PromptTokens: rec.PromptTokens, CompletionTokens: rec.CompletionTokens,
+				FinishReason: rec.FinishReason, ErrorCategory: rec.ErrorCategory,
+			})
+		})
 		return loop.Run(ctx, claimed.TicketID, claimed.Attempt)
 	}
 	consumer := service.NewJobConsumer(env.job, env.cfg.RabbitMQURL(), queue, 1, executor)
@@ -840,5 +963,70 @@ func TestAcceptance_LLMTimeoutAutoRetry(t *testing.T) {
 	}
 	if stepCount != 1 {
 		t.Fatalf("attempt 3 step count = %d, want 1", stepCount)
+	}
+
+	redisClient := cache.NewClient(env.cfg.RedisAddr, env.cfg.RedisPassword)
+	t.Cleanup(func() { _ = redisClient.Close() })
+	traceRouter := newAcceptanceRouter(env, redisClient)
+	traceResponse := requestAs(traceRouter, http.MethodGet,
+		"/api/v1/jobs/"+strconv.FormatInt(job.ID, 10)+"/trace", acceptanceAPIKey(suffix), "", "")
+	if traceResponse.Code != http.StatusOK {
+		t.Fatalf("trace status = %d, want 200; body %s", traceResponse.Code, traceResponse.Body.String())
+	}
+	var trace struct {
+		JobID  int64 `json:"job_id"`
+		Events []struct {
+			AttemptNo int32  `json:"attempt_no"`
+			EventSeq  int32  `json:"event_seq"`
+			Type      string `json:"type"`
+			LLMCall   *struct {
+				CallNo           int32           `json:"call_no"`
+				PromptTokens     json.RawMessage `json:"prompt_tokens"`
+				CompletionTokens json.RawMessage `json:"completion_tokens"`
+				ErrorCategory    string          `json:"error_category"`
+			} `json:"llm_call"`
+			Step *struct {
+				StepNo int32 `json:"step_no"`
+			} `json:"step"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(traceResponse.Body.Bytes(), &trace); err != nil {
+		t.Fatalf("decode trace response: %v", err)
+	}
+	if trace.JobID != job.ID || len(trace.Events) != 5 {
+		t.Fatalf("trace job/events = %d/%+v; want job %d and 5 events", trace.JobID, trace.Events, job.ID)
+	}
+	wantEvents := []struct {
+		attempt, seq int32
+		kind         string
+		callNo       int32
+		stepNo       int32
+	}{
+		{attempt: 1, seq: 1, kind: "llm_call", callNo: 1},
+		{attempt: 2, seq: 1, kind: "llm_call", callNo: 1},
+		{attempt: 3, seq: 1, kind: "llm_call", callNo: 1},
+		{attempt: 3, seq: 2, kind: "tool_step", stepNo: 1},
+		{attempt: 3, seq: 3, kind: "llm_call", callNo: 2},
+	}
+	for i, want := range wantEvents {
+		got := trace.Events[i]
+		if got.AttemptNo != want.attempt || got.EventSeq != want.seq || got.Type != want.kind {
+			t.Errorf("trace event %d = %+v; want attempt=%d seq=%d kind=%s", i, got, want.attempt, want.seq, want.kind)
+			continue
+		}
+		if want.kind == "llm_call" {
+			if got.LLMCall == nil || got.LLMCall.CallNo != want.callNo {
+				t.Errorf("trace event %d llm_call = %+v; want call_no=%d", i, got.LLMCall, want.callNo)
+				continue
+			}
+			if string(got.LLMCall.PromptTokens) != "null" || string(got.LLMCall.CompletionTokens) != "null" {
+				t.Errorf("trace event %d token usage = %s/%s, want null/null", i, got.LLMCall.PromptTokens, got.LLMCall.CompletionTokens)
+			}
+			if want.attempt < 3 && got.LLMCall.ErrorCategory != "retryable_llm" {
+				t.Errorf("failed LLM call category = %q, want retryable_llm", got.LLMCall.ErrorCategory)
+			}
+		} else if got.Step == nil || got.Step.StepNo != want.stepNo {
+			t.Errorf("trace event %d step = %+v; want step_no=%d", i, got.Step, want.stepNo)
+		}
 	}
 }

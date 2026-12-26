@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ type JobService struct {
 	tickets     *repo.TicketRepo
 	jobs        *repo.JobRepo
 	steps       *repo.JobStepRepo
+	llmCalls    *repo.JobLLMCallRepo
 	reportCache *cache.ReportCache
 }
 
@@ -43,6 +45,7 @@ func NewJobService(pool *pgxpool.Pool, tickets *repo.TicketRepo, jobs *repo.JobR
 		tickets:     tickets,
 		jobs:        jobs,
 		steps:       steps,
+		llmCalls:    repo.NewJobLLMCallRepo(pool),
 		reportCache: reportCache,
 	}
 }
@@ -65,6 +68,122 @@ func (s *JobService) ListSteps(ctx context.Context, userID, jobID int64) ([]repo
 		return nil, err
 	}
 	return s.steps.ListByJobID(ctx, userID, jobID)
+}
+
+// JobTrace is the owner-scoped chronological event list for one diagnosis job.
+type JobTrace struct {
+	JobID  int64        `json:"job_id"`
+	Events []TraceEvent `json:"events"`
+}
+
+// TraceEvent contains exactly one model-call or tool-step payload in a shared event sequence.
+type TraceEvent struct {
+	AttemptNo int32         `json:"attempt_no"`
+	EventSeq  int32         `json:"event_seq"`
+	Type      string        `json:"type"`
+	LLMCall   *TraceLLMCall `json:"llm_call,omitempty"`
+	Step      *TraceStep    `json:"step,omitempty"`
+	createdAt time.Time
+	callNo    int32
+	stepNo    int32
+}
+
+// TraceLLMCall is the public safe metadata projection for one model call.
+type TraceLLMCall struct {
+	ID               int64     `json:"id"`
+	JobID            int64     `json:"job_id"`
+	AttemptNo        int32     `json:"attempt_no"`
+	CallNo           int32     `json:"call_no"`
+	EventSeq         int32     `json:"event_seq"`
+	Model            string    `json:"model"`
+	PromptVersion    string    `json:"prompt_version"`
+	DurationMS       int32     `json:"duration_ms"`
+	PromptTokens     *int      `json:"prompt_tokens"`
+	CompletionTokens *int      `json:"completion_tokens"`
+	FinishReason     string    `json:"finish_reason"`
+	ErrorCategory    string    `json:"error_category"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+// TraceStep is the public projection of a sanitized tool audit step.
+type TraceStep struct {
+	ID         int64           `json:"id"`
+	JobID      int64           `json:"job_id"`
+	AttemptNo  int32           `json:"attempt_no"`
+	StepNo     int32           `json:"step_no"`
+	EventSeq   int32           `json:"event_seq"`
+	ToolName   string          `json:"tool_name"`
+	InputJSON  json.RawMessage `json:"input_json"`
+	OutputJSON json.RawMessage `json:"output_json"`
+	Status     int16           `json:"status"`
+	DurationMS int32           `json:"duration_ms"`
+	CreatedAt  time.Time       `json:"created_at"`
+}
+
+// GetTrace verifies ownership before loading and merging the job's model and tool events.
+func (s *JobService) GetTrace(ctx context.Context, userID, jobID int64) (JobTrace, error) {
+	if _, err := s.GetByID(ctx, userID, jobID); err != nil {
+		return JobTrace{}, err
+	}
+	calls, err := s.llmCalls.ListByJobID(ctx, userID, jobID)
+	if err != nil {
+		return JobTrace{}, err
+	}
+	steps, err := s.steps.ListByJobID(ctx, userID, jobID)
+	if err != nil {
+		return JobTrace{}, err
+	}
+	return JobTrace{JobID: jobID, Events: mergeJobTraceEvents(calls, steps)}, nil
+}
+
+func mergeJobTraceEvents(calls []repo.JobLLMCall, steps []repo.JobStep) []TraceEvent {
+	events := make([]TraceEvent, 0, len(calls)+len(steps))
+	for _, call := range calls {
+		events = append(events, TraceEvent{
+			AttemptNo: call.AttemptNo, EventSeq: call.EventSeq, Type: "llm_call", callNo: call.CallNo, createdAt: call.CreatedAt,
+			LLMCall: &TraceLLMCall{
+				ID: call.ID, JobID: call.JobID, AttemptNo: call.AttemptNo, CallNo: call.CallNo, EventSeq: call.EventSeq,
+				Model: call.Model, PromptVersion: call.PromptVersion, DurationMS: call.DurationMS,
+				PromptTokens: call.PromptTokens, CompletionTokens: call.CompletionTokens, FinishReason: call.FinishReason,
+				ErrorCategory: call.ErrorCategory, CreatedAt: call.CreatedAt,
+			},
+		})
+	}
+	for _, step := range steps {
+		events = append(events, TraceEvent{
+			AttemptNo: step.AttemptNo, EventSeq: step.EventSeq, Type: "tool_step", stepNo: step.StepNo, createdAt: step.CreatedAt,
+			Step: &TraceStep{
+				ID: step.ID, JobID: step.JobID, AttemptNo: step.AttemptNo, StepNo: step.StepNo, EventSeq: step.EventSeq,
+				ToolName: step.ToolName, InputJSON: append(json.RawMessage(nil), step.InputJSON...),
+				OutputJSON: append(json.RawMessage(nil), step.OutputJSON...), Status: step.Status,
+				DurationMS: step.DurationMS, CreatedAt: step.CreatedAt,
+			},
+		})
+	}
+	sort.SliceStable(events, func(i, j int) bool {
+		left, right := events[i], events[j]
+		if left.AttemptNo != right.AttemptNo {
+			return left.AttemptNo < right.AttemptNo
+		}
+		// Historical rows have event_seq=0; order them by creation time before new sequenced events.
+		if (left.EventSeq == 0) != (right.EventSeq == 0) {
+			return left.EventSeq == 0
+		}
+		if left.EventSeq != 0 && left.EventSeq != right.EventSeq {
+			return left.EventSeq < right.EventSeq
+		}
+		if !left.createdAt.Equal(right.createdAt) {
+			return left.createdAt.Before(right.createdAt)
+		}
+		if left.stepNo != right.stepNo {
+			return left.stepNo < right.stepNo
+		}
+		if left.callNo != right.callNo {
+			return left.callNo < right.callNo
+		}
+		return left.Type < right.Type
+	})
+	return events
 }
 
 // GetReport returns a successful job's JSON result after ownership validation; unfinished jobs return ErrInvalidStatus.
