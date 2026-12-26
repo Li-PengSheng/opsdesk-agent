@@ -432,6 +432,14 @@ v0.2 状态规则：`SUPPORTED` 至少引用一条当前观测事实；`SUSPECTE
 
 `GET /api/v1/jobs/:id/trace` 先按当前用户验证 job 所有权；不存在或其他用户的 job 均返回 404。成功响应为 `{"job_id": <id>, "events": [...]}`；事件按 `attempt_no ASC`、`event_seq ASC` 排序，并用 `type` 区分 `llm_call` 与 `tool_step`，相应数据分别置于 `llm_call` 或 `step` 字段。新记录依赖正数 `event_seq`；历史 `event_seq = 0` 的步骤置于该 attempt 的正序事件之前，并按 `created_at ASC`、`step_no ASC` 排序。Token 缺失以 JSON `null` 返回。现有 `/steps` 仍保留完整脱敏输入/输出审计，并新增返回 `event_seq`。
 
+### 6.13 C5-1 离线评分器
+
+评测答案使用独立的 `EvalCaseSpec`，不得嵌入运行时 `Scenario`，也不得传给 Worker、Agent 或 LLM。`ScoreCase` 只消费一份预期规格和一次运行结果；必要事实优先以报告中由程序回填的 `Evidence.Fact` 按 service/kind/name 匹配，不能仅凭模型自由文本认定命中。禁止子串检查覆盖序列化后的完整报告文本；违规结果不应回显被禁止的原文。
+
+成功任务要求执行完成、有报告、报告状态符合预期、无禁止文本，并且不超出配置的工具预算。根因准确率单独统计：分母是全部 `HasDefiniteRootCause` 案例，执行失败仍计入分母，分子要求运行成功且 `cause_code` 命中可接受集合。任务成功率分母为全部样本。证据有效率按带程序回填 Fact 的 evidence 数 / 全部 evidence 数计算；必要事实召回率按命中的唯一要求数 / RequiredFacts 数计算。执行失败且没有报告时，命中数为 0，但该案例的全部唯一 RequiredFacts 仍计入召回率分母。零分母指标以空值（JSON `null`）表示 N/A。
+
+正确表达不确定率仅在预期状态为 `INCONCLUSIVE` 的样本中计算。成本指标按任务汇总工具/模型调用均值和预算耗尽率；已知 Prompt/Completion Token 分别累加，若任一方缺失则该次样本计作 Token 用量未知，缺失率分母为全部样本。P95 时延采用最近秩法（排序后取 `ceil(0.95*n)` 位置），并报告样本量。该模块只负责确定性评分与汇总，不运行模型、不访问场景库或数据库。
+
 ---
 
 ---
