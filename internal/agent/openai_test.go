@@ -33,7 +33,7 @@ func TestOpenAIClientChatUsesChatCompletionsProtocol(t *testing.T) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":null,"tool_calls":[{"id":"call-response-1","type":"function","function":{"name":"get_ticket","arguments":"{\"ticket_id\":42}"}}]}}]}`)
+		_, _ = io.WriteString(w, `{"model":"served-model","choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"id":"call-response-1","type":"function","function":{"name":"get_ticket","arguments":"{\"ticket_id\":42}"}}]}}],"usage":{"prompt_tokens":21,"completion_tokens":7}}`)
 	}))
 	defer server.Close()
 
@@ -88,11 +88,37 @@ func TestOpenAIClientChatUsesChatCompletionsProtocol(t *testing.T) {
 	if len(observation.request.Tools) != 1 || observation.request.Tools[0].Function.Name != "get_ticket" {
 		t.Errorf("wire tools = %+v, want get_ticket function", observation.request.Tools)
 	}
+	if response.Model != "served-model" || response.FinishReason != "tool_calls" {
+		t.Errorf("response model/finish_reason = %q/%q", response.Model, response.FinishReason)
+	}
+	if response.PromptTokens == nil || *response.PromptTokens != 21 || response.CompletionTokens == nil || *response.CompletionTokens != 7 {
+		t.Errorf("response token usage = %v/%v, want 21/7", response.PromptTokens, response.CompletionTokens)
+	}
 	if len(response.ToolCalls) != 1 {
 		t.Fatalf("response tool call count = %d, want 1", len(response.ToolCalls))
 	}
 	if response.ToolCalls[0].Name != "get_ticket" || string(response.ToolCalls[0].Arguments) != `{"ticket_id":42}` {
 		t.Errorf("parsed tool call = %+v", response.ToolCalls[0])
+	}
+}
+
+func TestOpenAIClientChatLeavesMissingUsageUnknown(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"model":"served-model","choices":[{"finish_reason":"stop","message":{"content":"done"}}]}`)
+	}))
+	defer server.Close()
+
+	client := NewOpenAIClient(server.URL, "test-key", "configured-model", server.Client())
+	response, err := client.Chat(context.Background(), ChatRequest{})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if response.PromptTokens != nil || response.CompletionTokens != nil {
+		t.Errorf("missing usage parsed as %v/%v; want unknown (nil)", response.PromptTokens, response.CompletionTokens)
+	}
+	if response.Model != "served-model" || response.FinishReason != "stop" {
+		t.Errorf("response model/finish_reason = %q/%q", response.Model, response.FinishReason)
 	}
 }
 

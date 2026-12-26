@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -167,6 +168,136 @@ func runProtocolReport(t *testing.T, reportJSON, toolName string, toolErr error)
 		return nil, err
 	}
 	return loop.RunForJob(context.Background(), 7001, 42, 2)
+}
+
+// TestLoopRunSharesEventSequenceAcrossLLMAndToolRecords prevents trace order from diverging between model calls and job steps.
+func TestLoopRunSharesEventSequenceAcrossLLMAndToolRecords(t *testing.T) {
+	type event struct {
+		kind   string
+		seq    int32
+		callNo int32
+	}
+	var events []event
+	promptTokens, completionTokens := 17, 5
+	llm := NewScriptedMockLLMClient([]MockStep{
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			return ChatResponse{
+				Model: "served-model", FinishReason: "tool_calls",
+				PromptTokens: &promptTokens, CompletionTokens: &completionTokens,
+				ToolCalls: []ToolCall{
+					{ID: "trace-a", Name: "first", Arguments: json.RawMessage(`{}`)},
+					{ID: "trace-b", Name: "second", Arguments: json.RawMessage(`{}`)},
+				},
+			}, nil
+		},
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			return ChatResponse{Model: "served-model", FinishReason: "stop", Content: `{"summary":"summary","suspected_root_cause":"cause","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
+		},
+	})
+	loop, err := NewLoop(llm, NewRegistry(
+		loopFixtureTool{name: "first", result: json.RawMessage(`{"value":1}`)},
+		loopFixtureTool{name: "second", result: json.RawMessage(`{"value":2}`)},
+	), func(_ context.Context, record StepRecord) error {
+		events = append(events, event{kind: "tool", seq: record.EventSeq})
+		return nil
+	}, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop.SetLLMCallRecorder(func(_ context.Context, record LLMCallRecord) error {
+		events = append(events, event{kind: "llm", seq: record.EventSeq, callNo: record.CallNo})
+		if record.AttemptNo != 1 || record.PromptVersion != PromptVersion {
+			t.Errorf("LLM call trace metadata = %+v", record)
+		}
+		if record.CallNo == 1 && (record.Model != "served-model" || record.FinishReason != "tool_calls" || record.PromptTokens == nil || *record.PromptTokens != 17 || record.CompletionTokens == nil || *record.CompletionTokens != 5) {
+			t.Errorf("first LLM call trace lost response metadata: %+v", record)
+		}
+		return nil
+	})
+
+	if _, err := loop.Run(context.Background(), 91, 1); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	want := []event{
+		{kind: "llm", seq: 1, callNo: 1},
+		{kind: "tool", seq: 2},
+		{kind: "tool", seq: 3},
+		{kind: "llm", seq: 4, callNo: 2},
+	}
+	if !reflect.DeepEqual(events, want) {
+		t.Errorf("trace events = %+v, want %+v", events, want)
+	}
+}
+
+// TestLoopRunRecordsRetryableLLMError prevents failed model requests from disappearing from trace history.
+func TestLoopRunRecordsRetryableLLMError(t *testing.T) {
+	llmErr := fmt.Errorf("%w: synthetic timeout with credential marker", ErrRetryableLLM)
+	llm := NewScriptedMockLLMClient([]MockStep{
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			return ChatResponse{Model: "served-model"}, llmErr
+		},
+	})
+	loop, err := NewLoop(llm, NewRegistry(), func(context.Context, StepRecord) error { return nil }, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []LLMCallRecord
+	loop.SetLLMCallRecorder(func(_ context.Context, record LLMCallRecord) error {
+		records = append(records, record)
+		return nil
+	})
+
+	_, err = loop.Run(context.Background(), 92, 1)
+	if !errors.Is(err, ErrRetryableLLM) {
+		t.Fatalf("Run() error = %v, want ErrRetryableLLM", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("LLM call records = %+v, want one failed call", records)
+	}
+	if record := records[0]; record.EventSeq != 1 || record.CallNo != 1 || record.Model != "served-model" || record.ErrorCategory != "retryable_llm" {
+		t.Errorf("failed LLM call record = %+v", record)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", records[0]), "credential marker") {
+		t.Errorf("LLM call trace contains raw error details: %+v", records[0])
+	}
+}
+
+// TestLoopStopsWhenLLMCallRecorderFails ensures lease/trace persistence failure prevents tool execution.
+func TestLoopStopsWhenLLMCallRecorderFails(t *testing.T) {
+	recorderErr := errors.New("lease lost")
+	llmCalls := 0
+	toolCalls := 0
+	stepRecords := 0
+	llm := NewScriptedMockLLMClient([]MockStep{
+		func(context.Context, ChatRequest) (ChatResponse, error) {
+			llmCalls++
+			return ChatResponse{ToolCalls: []ToolCall{{
+				ID: "must-not-run", Name: "fixture", Arguments: json.RawMessage(`{}`),
+			}}}, nil
+		},
+	})
+	loop, err := NewLoop(llm, NewRegistry(loopFixtureTool{
+		name: "fixture", result: json.RawMessage(`{"ok":true}`), calls: &toolCalls,
+	}), func(context.Context, StepRecord) error {
+		stepRecords++
+		return nil
+	}, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var llmRecords []LLMCallRecord
+	loop.SetLLMCallRecorder(func(_ context.Context, record LLMCallRecord) error {
+		llmRecords = append(llmRecords, record)
+		return recorderErr
+	})
+
+	_, err = loop.Run(context.Background(), 93, 1)
+	if !errors.Is(err, recorderErr) {
+		t.Fatalf("Run() error = %v, want LLM recorder error", err)
+	}
+	if llmCalls != 1 || toolCalls != 0 || stepRecords != 0 || len(llmRecords) != 1 {
+		t.Fatalf("calls after trace recorder error = llm:%d tool:%d steps:%d trace:%d; want 1/0/0/1", llmCalls, toolCalls, stepRecords, len(llmRecords))
+	}
 }
 
 func TestLoopRunRecordsToolAndReturnsValidatedReport(t *testing.T) {

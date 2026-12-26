@@ -44,12 +44,18 @@ type openAIRequest struct {
 }
 
 type openAIResponse struct {
+	Model   string `json:"model"`
 	Choices []struct {
-		Message struct {
+		FinishReason string `json:"finish_reason"`
+		Message      struct {
 			Content   string           `json:"content"`
 			ToolCalls []openAIToolCall `json:"tool_calls"`
 		} `json:"message"`
 	} `json:"choices"`
+	Usage *struct {
+		PromptTokens     *int `json:"prompt_tokens"`
+		CompletionTokens *int `json:"completion_tokens"`
+	} `json:"usage"`
 }
 
 // Chat sends one context-bound request and converts the provider response to internal messages.
@@ -154,10 +160,17 @@ func (c *OpenAIClient) Chat(ctx context.Context, req ChatRequest) (ChatResponse,
 		})
 	}
 
-	return ChatResponse{
-		Content:   message.Content,
-		ToolCalls: toolCalls,
-	}, nil
+	response := ChatResponse{
+		Content:      message.Content,
+		ToolCalls:    toolCalls,
+		Model:        wireResp.Model,
+		FinishReason: wireResp.Choices[0].FinishReason,
+	}
+	if wireResp.Usage != nil {
+		response.PromptTokens = wireResp.Usage.PromptTokens
+		response.CompletionTokens = wireResp.Usage.CompletionTokens
+	}
+	return response, nil
 }
 
 // toOpenAIMessages validates roles and preserves tool-call IDs while converting conversation history.

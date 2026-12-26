@@ -36,8 +36,12 @@ type ChatRequest struct {
 
 // ChatResponse contains either assistant content, tool calls, or both as returned by the client.
 type ChatResponse struct {
-	Content   string
-	ToolCalls []ToolCall
+	Content          string
+	ToolCalls        []ToolCall
+	Model            string
+	FinishReason     string
+	PromptTokens     *int
+	CompletionTokens *int
 }
 
 // LLMClient abstracts one Chat Completions request so workers can use live or mock providers.

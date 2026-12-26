@@ -12,6 +12,8 @@ import (
 )
 
 const (
+	// PromptVersion identifies the prompt contract recorded with LLM call traces.
+	PromptVersion = "v0.2"
 	// ReportVersionV2 identifies the v0.2 structured diagnosis report protocol.
 	ReportVersionV2 = "v0.2"
 	// DiagnosisStatusSupported means current observations satisfy the reported diagnosis.
@@ -58,6 +60,7 @@ var (
 type StepRecord struct {
 	AttemptNo  int32
 	StepNo     int32
+	EventSeq   int32 // Shared per-attempt order across LLM calls and tool steps.
 	ToolName   string
 	InputJSON  json.RawMessage
 	OutputJSON json.RawMessage
@@ -67,6 +70,23 @@ type StepRecord struct {
 
 // StepRecorder persists one tool step; recorder errors must stop the Agent Loop.
 type StepRecorder func(ctx context.Context, rec StepRecord) error
+
+// LLMCallRecord contains safe metadata for one completed model request.
+type LLMCallRecord struct {
+	AttemptNo        int32
+	CallNo           int32
+	EventSeq         int32 // Shared per-attempt order across LLM calls and tool steps.
+	Model            string
+	PromptVersion    string
+	DurationMS       int32
+	PromptTokens     *int
+	CompletionTokens *int
+	FinishReason     string
+	ErrorCategory    string
+}
+
+// LLMCallRecorder persists one completed model request; its errors stop the Agent Loop.
+type LLMCallRecorder func(ctx context.Context, rec LLMCallRecord) error
 
 type toolObservation struct {
 	StepNo   int32           `json:"step_no"`
@@ -118,10 +138,11 @@ type Evidence struct {
 
 // Loop coordinates bounded LLM requests, allowlisted tools, and fenced step recording.
 type Loop struct {
-	llm       LLMClient
-	registry  *Registry
-	recorder  StepRecorder
-	maxTokens int
+	llm         LLMClient
+	registry    *Registry
+	recorder    StepRecorder
+	llmRecorder LLMCallRecorder
+	maxTokens   int
 }
 
 // NewLoop creates a loop with a required recorder and defaults non-positive token limits to 1024.
@@ -158,6 +179,13 @@ const systemPrompt = `你是只读故障诊断助手。
 - needs_human_confirmation：必填布尔值，只能是 true 或 false，不能省略或为 null。
 不要添加额外字段，不要输出 Markdown 代码块（尤其是带 json 标记的代码块），也不要在 JSON 前后输出任何其他文字。`
 
+// SetLLMCallRecorder configures optional model-call tracing before Run or RunForJob starts.
+func (l *Loop) SetLLMCallRecorder(recorder LLMCallRecorder) {
+	if l != nil {
+		l.llmRecorder = recorder
+	}
+}
+
 func initialMessages(ticketID int64) []Message {
 	return []Message{
 		{Role: "system", Content: systemPrompt},
@@ -191,6 +219,7 @@ func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo i
 	callHistory := make(map[string]toolCallHistory)
 	observations := make([]toolObservation, 0, MaxToolCalls)
 	factIndex := NewFactIndex(jobID, attemptNo)
+	var eventSeq, callNo int32
 
 	for llmCalls := 0; llmCalls < MaxLLMCalls; llmCalls++ {
 		requestMessages := messages
@@ -208,6 +237,7 @@ func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo i
 
 		// Trim only the outbound request copy: the in-memory history and recorder retain full outputs.
 		requestMessages, _ = TrimMessagesToBudget(requestMessages, defaultMaxContextBytes)
+		llmStartedAt := time.Now()
 		llmCtx, cancel := context.WithTimeout(ctx, llmCallTimeout)
 		response, err := l.llm.Chat(llmCtx, ChatRequest{
 			Messages:  requestMessages,
@@ -215,6 +245,26 @@ func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo i
 			MaxTokens: l.maxTokens,
 		})
 		cancel()
+		callNo++
+		eventSeq++
+		if l.llmRecorder != nil {
+			record := LLMCallRecord{
+				AttemptNo:        attemptNo,
+				CallNo:           callNo,
+				EventSeq:         eventSeq,
+				Model:            response.Model,
+				PromptVersion:    PromptVersion,
+				DurationMS:       int32(time.Since(llmStartedAt).Milliseconds()),
+				PromptTokens:     response.PromptTokens,
+				CompletionTokens: response.CompletionTokens,
+				FinishReason:     response.FinishReason,
+				ErrorCategory:    llmErrorCategory(err),
+			}
+			if recorderErr := l.llmRecorder(ctx, record); recorderErr != nil {
+				// A failed trace write may mean the lease was lost; never act on this response.
+				return nil, recorderErr
+			}
+		}
 		if err != nil {
 			// Preserve ErrRetryableLLM wrapping for the worker retry policy.
 			return nil, err
@@ -289,9 +339,11 @@ func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo i
 				output = safeToolErrorOutput(toolErr)
 			}
 
+			eventSeq++
 			record := StepRecord{
 				AttemptNo:  attemptNo,
 				StepNo:     int32(executedSteps),
+				EventSeq:   eventSeq,
 				ToolName:   recordedToolName,
 				InputJSON:  recordedInput,
 				OutputJSON: append(json.RawMessage(nil), output...),
@@ -338,6 +390,22 @@ func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo i
 	}
 
 	return nil, ErrLLMCallBudgetExceeded
+}
+
+func llmErrorCategory(err error) string {
+	// Classify by sentinels only; raw provider errors can contain prompts or credentials.
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrRetryableLLM):
+		return "retryable_llm"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return "provider_error"
+	}
 }
 
 type toolCallHistory struct {
