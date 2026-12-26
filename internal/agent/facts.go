@@ -178,30 +178,42 @@ func ExtractStepFacts(stepNo int32, toolName string, output json.RawMessage) []F
 
 	case "get_service_dependencies":
 		var result struct {
-			Source       string   `json:"source"`
-			ServiceName  string   `json:"service_name"`
-			Dependencies []string `json:"dependencies"`
+			Source       string          `json:"source"`
+			ServiceName  string          `json:"service_name"`
+			Dependencies json.RawMessage `json:"dependencies"`
 		}
-		if json.Unmarshal(output, &result) != nil {
+		if json.Unmarshal(output, &result) != nil || len(result.Dependencies) == 0 {
 			return nil
 		}
-		if result.Dependencies == nil {
-			result.Dependencies = []string{}
+		var dependencies []string
+		if json.Unmarshal(result.Dependencies, &dependencies) != nil {
+			return nil
 		}
-		appendFact("dependency", "dependencies", result.Dependencies, "", "", result.ServiceName, supportedFactSource(result.Source, "fixture"))
+		if dependencies == nil {
+			dependencies = []string{}
+		}
+		appendFact("dependency", "dependencies", dependencies, "", "", result.ServiceName, supportedFactSource(result.Source, "fixture"))
 
 	case "get_ticket":
 		var result struct {
-			ServiceName string `json:"service_name"`
-			Title       string `json:"title"`
-			Description string `json:"description"`
+			ServiceName *string `json:"service_name"`
+			Title       *string `json:"title"`
+			Description *string `json:"description"`
 		}
 		if json.Unmarshal(output, &result) != nil {
 			return nil
 		}
-		appendFact("ticket", "service_name", result.ServiceName, "", "", result.ServiceName, "ticket_snapshot")
-		appendFact("ticket", "title", result.Title, "", "", result.ServiceName, "ticket_snapshot")
-		appendFact("ticket", "description", result.Description, "", "", result.ServiceName, "ticket_snapshot")
+		serviceName := ""
+		if result.ServiceName != nil {
+			serviceName = *result.ServiceName
+			appendFact("ticket", "service_name", serviceName, "", "", serviceName, "ticket_snapshot")
+		}
+		if result.Title != nil {
+			appendFact("ticket", "title", *result.Title, "", "", serviceName, "ticket_snapshot")
+		}
+		if result.Description != nil {
+			appendFact("ticket", "description", *result.Description, "", "", serviceName, "ticket_snapshot")
+		}
 
 	case "get_runbook":
 		var result struct {
@@ -225,6 +237,29 @@ func supportedFactSource(source, fallback string) string {
 	default:
 		return fallback
 	}
+}
+
+func isJSONObject(output json.RawMessage) bool {
+	var object map[string]json.RawMessage
+	return json.Unmarshal(output, &object) == nil && object != nil
+}
+
+func attachExtractedFacts(stepNo int32, toolName string, output json.RawMessage) (json.RawMessage, []Fact, error) {
+	if !isJSONObject(output) {
+		return output, nil, nil
+	}
+	facts := ExtractStepFacts(stepNo, toolName, output)
+	if len(facts) == 0 {
+		return output, nil, nil
+	}
+	attached, err := AttachFactsToToolOutput(output, facts)
+	if err != nil {
+		return nil, nil, errInvalidToolOutput
+	}
+	if len(attached) > maxToolResultBytes {
+		return nil, nil, ErrToolResultTooLarge
+	}
+	return attached, facts, nil
 }
 
 // AttachFactsToToolOutput preserves a tool's JSON object fields and adds its extracted facts array.

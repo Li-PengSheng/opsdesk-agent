@@ -1,6 +1,6 @@
 # OpsDesk 后续开发计划
 
-> **下一步 · C1**　为成功工具输出提取结构化 `facts`（含 `fact_id`），模型仅提交 `step_no` + `fact_id` 引用，程序校验归属并回填原值，彻底堵住 B4 实测中出现的“步号与事实错位”。A1～A5、B1～B5 已验收；A6 的两分钟演示录像与 `govulncheck` 留作后续补录。
+> **下一步 · C2**　C1 已完成：成功工具输出附带确定性 `facts`，模型只提交本轮 `step_no` + `fact_id`，程序验证索引并回填原值；旧报告仍按 step + detail 兼容。A1～A5、B1～B5、C1 已验收；A6 的两分钟演示录像与 `govulncheck` 留作后续补录。
 
 ## 打开项目先看这里
 
@@ -133,7 +133,7 @@
 | C5 | 用已知对错的合成报告验证评分器。例如两例可判定根因，一例正确、一例超时，准确率应为 1/2 |
 | C6 | 给出复跑命令、版本、逐例明细和汇总。抽一项手算能与汇总对上，至少复盘一条失败或退化样本。若没有，说明覆盖范围 |
 
-- [ ] **C1 事实引用**。成功工具由 Go 提取 facts，每条保留 fact_id、类型、指标或文本、值、单位、观测时间、服务和来源。模型只选 step_no 与 fact_id。程序按 job_id、attempt_no、step_no、fact_id 查找，校验成功状态和归属，回填原值。优先复用 job_steps.output_json 和本轮内存索引。测试伪造 ID、跨步骤、旧 attempt、失败步骤、单位和重复引用。
+- [x] **C1 事实引用**。成功工具由 Go 确定性提取 facts，并附加到 `job_steps.output_json` 与模型可见工具结果；`RunForJob` 使用真实 job ID，FactIndex 按 job/attempt/step/fact ID 校验成功步骤和归属。模型只提交事实引用，报告由程序回填原值和展示 detail；无 fact 的旧/mock 输出仍使用非空 detail 的 A1 兼容规则。测试覆盖伪造 ID、跨步骤、旧 attempt、失败步骤、重复引用、伪造 fact 对象及注入后输出上限。
 - [ ] **C2 报告协议**。引入报告版本、diagnosis_status 与 cause_code，先明确新旧报告读取及缓存兼容，历史终态报告保持不可变。事实引用通过不等于因果判断正确，自由文本和根因另行评测。手册和历史事故只能辅助解释，不能替代当前观测。
 
 | 诊断状态 | 证据规则 |
@@ -229,3 +229,4 @@
 | 2026-12-26 | B4 预算调整 | 根据 v0.2 六工具、2 跳拓扑三例全部耗尽 `MaxToolCalls=6`（3/3，100%）且六步约 2.5 秒的实测，将工具和模型预算改为 10/10；保留硬预算错误语义 | 定向 `internal/agent` 测试与 `make check`（全量测试、`-race`、`go vet`）通过；live tag 测试在缺少 LLM 配置时按设计 skip | 真实模型三例尚待配置 `LLM_*` 后运行并记录 |
 | 2026-12-26 | B5（实现待实测） | 新增 `RunFixedWorkflow` 固定六步基线和 `TestScenarioCompareFixedVsAgent`；同步记录执行契约与独立的 v0.1.1 DemoMock 历史样本 | `go test ./internal/agent -run 'TestRunFixedWorkflow' -count=1`、`go test -race ./...` 通过；`go test -tags=real_llm -v ./internal/agent -run TestScenarioCompareFixedVsAgent -count=1` 因缺少 `LLM_*` 按设计 skip；`git diff --check` 通过 | 固定流程/自主 Loop 的真实模型三例对照尚未运行；配置本地环境变量后按 B5 表格记录六组结果，完成前不勾选 B5、不进入阶段 C |
 | 2026-12-26 | B4～B5 实测收官 | 修复固定流程无 `tools` 传 `tool` 角色导致的 HTTP 400 与 Loop 满工具预算收敛（`Tools: nil`）；使用 `deepseek-chat` 完成 B4 动态分叉与 B5 六组公平对照并归档 [b5-fixed-vs-agent-comparison.md](b5-fixed-vs-agent-comparison.md) | `go test -race ./...` 通过；`TestScenarioLiveB1` 3/3 PASS（19.69s）；`TestScenarioCompareFixedVsAgent` 完整记录 6 组结果（保留 `case-002` 偶发 `ErrInvalidDiagnosisReport` 与 `case-003` 固定流程胜出） | 阶段 B 收官；进入 C1 结构化 `fact_id` 事实引用校验 |
+| 2026-12-26 | C1 | 新增确定性事实提取、facts 输出注入、job/attempt/step/fact 四元组索引与报告原值回填；兼容旧 detail 报告，拒绝伪造事实、跨步/跨轮和重复引用 | `go test -race ./...`、`go vet ./...`、`git diff --check` 通过 | C1 已闭环；进入 C2 报告协议

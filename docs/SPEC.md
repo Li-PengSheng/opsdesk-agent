@@ -331,7 +331,7 @@ WHERE id = $2 AND status = 1 AND run_token = $3 AND lease_until > NOW();
 
 同一 Loop 执行内，以工具名和规范化后的 JSON 参数作为重复调用键（对象字段顺序不影响比较）。相同调用已成功时禁止再次执行；超时失败允许一次重试，最多实际执行两次。其他失败不自动重试。被拦截的重复调用仍消耗工具预算并写入失败审计步骤，参数只记录脱敏类别与字节数，向模型返回固定提示；参数或工具变化则可继续调查。模型应自主选择只读工具，遇到超时或数据不可用可切换来源，关键观测缺失时应停止并输出不确定结论。
 
-v0.2 多服务依赖调查（6 个只读工具、2 跳拓扑）实测旧 `MaxToolCalls=6` 时三例均耗尽工具预算，耗尽率 `3/3 (100%)`；六步运行总耗时约 `2.5s`。据此将工具与模型请求预算分别调整为 10 次。此调整不改变 `15s` 单次 LLM、`5s` 单次 Tool、`45s` 总超时或 `60s` 租约，也不改变硬预算超限时返回 `ErrToolCallBudgetExceeded` 的语义。
+v0.2 多服务依赖调查（6 个只读工具、2 跳拓扑）实测旧 `MaxToolCalls=6` 时三例均耗尽工具预算，耗尽率 `3/3 (100%)`；六步运行总耗时约 `2.5s`。据此将工具与模型请求预算分别调整为 10 次。此调整不改变 `15s` 单次 LLM、`5s` 单次 Tool、`45s` 总超时或 `60s` 租约。恰好用满工具预算后，若仍有模型请求额度，Loop 停止提供工具定义，并将已审计步骤整理成普通 user JSON 摘要，要求模型直接生成最终报告；若同一模型响应中的并行调用数超过剩余预算，仍立即返回 `ErrToolCallBudgetExceeded`，不得静默丢弃超限调用。
 
 ### 6.4 结构化输出格式（存为 `diagnosis_jobs.result`）
 ```json
@@ -365,6 +365,20 @@ B1 不改变数据库、REST API 或现有 Worker 工具。旧版 v0.1.1 的共�
 B3 的 `NewScenarioRegistry` 按固定顺序装配 `get_ticket`、`query_service_metrics`、`get_runbook`、`get_service_dependencies`、`query_service_logs`、`get_recent_deployments` 六个只读工具。工具只接收 `Scenario` 观测视图，不加载或传递 `CaseExpectation`；未知发布记录以空数组表示，不得把标准答案或案例标识暴露给 Worker、Agent 或模型。
 
 B4 真实模型三例实测由 `internal/agent/scenario_live_test.go` 提供，仅在 `real_llm` build tag 下编译，不进入默认测试和 CI。使用环境变量 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` 配置；轨迹只记录工具步骤号、名称、规范化输入、状态和结构化报告，不记录密钥或请求认证头。手动执行：`go test -tags real_llm ./internal/agent -run TestScenarioLiveB1 -count=1 -v`。真实模型请求可能产生费用，只能使用合成 B1 场景数据。
+
+### 6.8 B5 固定流程与自主调查对照
+
+`RunFixedWorkflow` 是固定调度对照组：依序执行 `get_ticket`、入口服务 `15m` 指标、入口服务 `15m` 日志（limit 10）、入口服务 `24h` 发布（limit 5）、入口服务依赖、入口服务手册；不依据中间结果调整计划。所有步骤仍通过同一 `Registry.ExecuteAudited` 和 `StepRecorder`，失败步骤不得进入报告证据；记录失败立即停止。完成六步后将步骤号、工具名、成功/失败状态和安全输出组成 JSON，作为普通 user 消息交给同一模型单次总结（`Tools=nil`），不伪造 `assistant.tool_calls` 或 `tool` 消息，再使用 `parseDiagnosisReport` 校验。
+
+固定组与自主组必须使用相同的模型客户端、Scenario、TaskScope、Registry、token 上限、预算和 45 秒总超时，只改变工具调度方式。`TestScenarioCompareFixedVsAgent` 仅在 `real_llm` build tag 下运行，记录每组工具调用数、耗时、成功/失败类别、根因摘要与证据步骤。手动执行：`go test -tags=real_llm -v ./internal/agent -run TestScenarioCompareFixedVsAgent -count=1`；需设置 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`，真实模型请求可能产生费用，只能使用合成 B1 场景数据。`testdata/baselines/v0.1.1-gateway-api.json` 是旧版 DemoMock 的单工单、三工具历史基线，需单独列示，不得伪称为本轮固定组或公平的真实模型对照组。
+
+### 6.9 C1 事实提取与本轮引用
+
+成功工具返回合法 JSON 对象时，Agent 按固定顺序调用 `ExtractStepFacts`，将稳定的 `fact_id` 与原始观测值注入同一工具输出的 `facts` 数组；注入后仍执行 16 KiB 输出上限。扩展后的 JSON 同时写入 `job_steps.output_json` 并作为工具结果返回模型，不新增事实表。只有 `StepRecorder` 成功持久化的成功步骤才调用 `FactIndex.RecordStep`。
+
+生产 Worker 使用 `Loop.RunForJob(job_id, ticket_id, attempt_no)` 绑定本轮索引；原 `Run` 保留兼容并以 `ticket_id` 作为 job scope。固定流程提供 `RunFixedWorkflowForJob`，旧 `RunFixedWorkflow` 签名保留并使用 ticket ID 作为兼容 scope。索引查询必须匹配 job、attempt、step 和 fact ID，失败步骤不入索引；`fact_id` 重复或不属于本轮均拒绝。
+
+报告解码使用不含 `fact` 字段的私有 evidence 类型并启用未知字段拒绝。模型可以只提交 `{ "step_no": 4, "fact_id": "s4_f1" }`；程序从本轮索引回填原始 `Fact`，并按服务、事实名和值生成 `detail`。没有 `fact_id` 的旧/mock 报告继续使用 A1 规则：必须引用成功步骤且提供非空 `detail`。模型伪造的 `fact` 对象始终拒绝。
 
 ---
 
