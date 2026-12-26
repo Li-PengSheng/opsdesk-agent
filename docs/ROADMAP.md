@@ -134,7 +134,7 @@
 | C6 | 给出复跑命令、版本、逐例明细和汇总。抽一项手算能与汇总对上，至少复盘一条失败或退化样本。若没有，说明覆盖范围 |
 
 - [x] **C1 事实引用**。成功工具由 Go 确定性提取 facts，并附加到 `job_steps.output_json` 与模型可见工具结果；`RunForJob` 使用真实 job ID，FactIndex 按 job/attempt/step/fact ID 校验成功步骤和归属。模型只提交事实引用，报告由程序回填原值和展示 detail；无 fact 的旧/mock 输出仍使用非空 detail 的 A1 兼容规则。测试覆盖伪造 ID、跨步骤、旧 attempt、失败步骤、重复引用、伪造 fact 对象及注入后输出上限。
-- [ ] **C2 报告协议**。引入报告版本、diagnosis_status 与 cause_code，先明确新旧报告读取及缓存兼容，历史终态报告保持不可变。事实引用通过不等于因果判断正确，自由文本和根因另行评测。手册和历史事故只能辅助解释，不能替代当前观测。
+- [x] **C2 报告协议**。引入报告版本、diagnosis_status 与 cause_code，明确新旧报告读取及缓存兼容；历史终态报告不迁移、不补造字段，JSONB 的数据库返回表示在缓存 miss/hit 间逐字节一致。事实引用通过不等于因果判断正确，自由文本和根因另行评测。手册和历史事故只能辅助解释，不能替代当前观测。
 
 | 诊断状态 | 证据规则 |
 | --- | --- |
@@ -143,8 +143,8 @@
 | INCONCLUSIVE | 可无事实证据，说明缺失信息及下一步 |
 | NO_ANOMALY | 有成功观测并说明检查范围，查询失败不能视为正常 |
 
-- [ ] **C3 上下文**。先测原始输入量，再逐项加入日志模式聚合、Top-K、去重和输入预算。保留关键事实、来源及完整的工具请求与结果配对。工单、日志和文档均视为不可信数据。比较压缩前后的必要证据覆盖、Token 与延迟。
-- [ ] **C4 轻量追踪**。评估新增 job_llm_calls，关联任务、attempt、调用序号、模型、Prompt 版本、耗时、输入输出 Token、结束原因及错误类别。缺失用量标未知。用统一事件顺序关联 job_steps。写入检查状态、令牌和租约，读取先验证用户归属。不保存私有推理、认证信息和完整敏感上下文。
+- [x] **C3 上下文**。确定性合并重复日志组、保留低频关键异常并限制 Top-K；按 16 KiB JSON 消息字节预算压缩请求副本，保留完整 facts 与最新工具结果，旧工具轮次只整组裁剪以维护 `tool_call_id` 配对。完整工具输出仍写审计记录。测试覆盖压缩量、关键事实回查、配对完整性和 under-budget 原样保留。
+- [x] **C4 轻量追踪**。新增 `job_llm_calls` 并通过 live lease/run-token 栅栏写入，按共享 `event_seq` 与工具步骤重建 attempt 时间线；Token 缺失保持未知，`GET /api/v1/jobs/:id/trace` 先验证用户归属。不保存私有推理、认证信息和完整敏感上下文。
 - [ ] **C5 评测程序**。用版本化 JSON 保存场景和独立答案，Go 程序加载可接受根因集合、必要事实、预期结论、禁止行为与预算。先用合成输出测试评分器，再从 3 例扩到 10 例和 15～20 例。补充缓存、队列、GPU、正常误报、工具异常和不可信指令。开发集与保留集按场景分离。
 - [ ] **C6 实验交付**。固定模型配置、场景版本、代码版本与重复次数，依次比较固定流程、自主选工具、事实约束、上下文优化和后续检索。每轮只改变一个因素。保存脱敏逐例结果、失败复盘和汇总表。真实模型运行单独控制费用，不进入默认 CI。
 
@@ -230,3 +230,7 @@
 | 2026-12-26 | B5（实现待实测） | 新增 `RunFixedWorkflow` 固定六步基线和 `TestScenarioCompareFixedVsAgent`；同步记录执行契约与独立的 v0.1.1 DemoMock 历史样本 | `go test ./internal/agent -run 'TestRunFixedWorkflow' -count=1`、`go test -race ./...` 通过；`go test -tags=real_llm -v ./internal/agent -run TestScenarioCompareFixedVsAgent -count=1` 因缺少 `LLM_*` 按设计 skip；`git diff --check` 通过 | 固定流程/自主 Loop 的真实模型三例对照尚未运行；配置本地环境变量后按 B5 表格记录六组结果，完成前不勾选 B5、不进入阶段 C |
 | 2026-12-26 | B4～B5 实测收官 | 修复固定流程无 `tools` 传 `tool` 角色导致的 HTTP 400 与 Loop 满工具预算收敛（`Tools: nil`）；使用 `deepseek-chat` 完成 B4 动态分叉与 B5 六组公平对照并归档 [b5-fixed-vs-agent-comparison.md](b5-fixed-vs-agent-comparison.md) | `go test -race ./...` 通过；`TestScenarioLiveB1` 3/3 PASS（19.69s）；`TestScenarioCompareFixedVsAgent` 完整记录 6 组结果（保留 `case-002` 偶发 `ErrInvalidDiagnosisReport` 与 `case-003` 固定流程胜出） | 阶段 B 收官；进入 C1 结构化 `fact_id` 事实引用校验 |
 | 2026-12-26 | C1 | 新增确定性事实提取、facts 输出注入、job/attempt/step/fact 四元组索引与报告原值回填；兼容旧 detail 报告，拒绝伪造事实、跨步/跨轮和重复引用 | `go test -race ./...`、`go vet ./...`、`git diff --check` 通过 | C1 已闭环；进入 C2 报告协议
+| 2026-12-26 | C2 | 增加 v0.2 报告字段和四种状态的证据规则，保留旧五字段报告；旧 JSONB 报告 cache miss/hit 响应字节一致且不增补字段 | `TestAcceptance_LegacyReportCacheMissHitBytesMatch` 与完整 `make acceptance` 通过 | C2 完成；进入 C4-2 追踪存储与 API
+| 2026-12-26 | C3 | 新增日志分组去重/合并、代表时间戳与异常信号优先 Top-K；Loop 每次发模型请求前仅裁剪消息副本，压缩保留 facts，旧轮次成组移除并保留最新轮次，完整审计不受影响 | `go test ./internal/agent -count=1`、`go test ./...`、`go test -race ./...`、`go vet ./...` 通过 | C3 完成；C2 的 PostgreSQL/Redis 集成验收已在 C4-2 acceptance 中通过
+| 2026-12-26 | C4-1 | ChatResponse/OpenAI 解析 model、finish_reason 与可空 usage；Loop 增加 `PromptVersion`、LLMCallRecord/Recorder 和与工具步骤共享的 EventSeq，LLM recorder 报错立即终止 | OpenAI usage/finish_reason 与 Loop 事件序列、retryable 错误、recorder 失败定向测试通过；`go test ./...`、`go test -race ./...`、`go vet ./...`、`git diff --check` 通过 | 不改数据库和 REST API；C4-1 完成
+| 2026-12-26 | C4-2 | 新增 `job_llm_calls` 迁移与 `job_steps.event_seq`，实现 lease/run-token fenced call 写入、owner-scoped `/trace` 时间线；隔离 acceptance schema 同步应用两份 up migration | 迁移→回滚→再迁移通过；`make check`、`make acceptance`（含旧报告缓存字节一致、trace 403/404 归属边界、过期/错误 token 拒写与重试顺序）和 `git diff --check` 通过 | C4 完成；进入 C5 评测程序
