@@ -1,0 +1,10 @@
+{
+  "schema_version":"v0.2-b1",
+  "reference_time":"2026-12-28T15:00:00Z",
+  "ticket":{"title":"支付接口延迟告警","description":"告警触发但尚无用户影响确认","service_name":"payments-api","priority":1},
+  "topology":{"payments-api":["payment-service"],"payment-service":["payments-db"],"payments-db":[]},
+  "metrics":{"payments-api":{"windows":{"5m":{"qps":210,"p95_latency_ms":45,"p99_latency_ms":68,"error_rate_5xx":0.001},"15m":{"qps":208,"p95_latency_ms":46,"p99_latency_ms":70,"error_rate_5xx":0.001},"1h":{"qps":212,"p95_latency_ms":47,"p99_latency_ms":72,"error_rate_5xx":0.001}}},"payment-service":{"windows":{"5m":{"qps":205,"p95_latency_ms":40,"p99_latency_ms":62,"error_rate_5xx":0.001},"15m":{"qps":204,"p95_latency_ms":41,"p99_latency_ms":64,"error_rate_5xx":0.001},"1h":{"qps":207,"p95_latency_ms":42,"p99_latency_ms":66,"error_rate_5xx":0.001}}},"payments-db":{"windows":{"5m":{"connection_pool_usage_percent":31,"connection_waiters":0},"15m":{"connection_pool_usage_percent":32,"connection_waiters":0},"1h":{"connection_pool_usage_percent":33,"connection_waiters":0}}}},
+  "logs":{"payments-api":{"error_patterns":[]},"payment-service":{"error_patterns":[]},"payments-db":{"error_patterns":[]}},
+  "deployments":{"payments-api":[],"payment-service":[],"payments-db":[]},
+  "runbooks":{"payments-api":"检查多个时间窗口是否都在健康范围。","payment-service":"检查支付请求延迟与错误日志。","payments-db":"检查连接池和等待队列。"}
+}

@@ -85,6 +85,31 @@ func AggregateWindow(samples []MetricSample, refTime time.Time, window string) (
 	count := float64(len(selected))
 	result.QPS = qpsTotal / count
 	result.ErrorRate5xx = errorRateTotal / count
+	signalNames := make(map[string]struct{})
+	for _, sample := range selected {
+		for name := range sample.Signals {
+			signalNames[name] = struct{}{}
+		}
+	}
+	if len(signalNames) > 0 {
+		orderedNames := make([]string, 0, len(signalNames))
+		for name := range signalNames {
+			orderedNames = append(orderedNames, name)
+		}
+		sort.Strings(orderedNames)
+		result.Signals = make(map[string]float64, len(orderedNames))
+		for _, name := range orderedNames {
+			var total float64
+			var samplesWithSignal int
+			for _, sample := range selected {
+				if value, ok := sample.Signals[name]; ok {
+					total += value
+					samplesWithSignal++
+				}
+			}
+			result.Signals[name] = total / float64(samplesWithSignal)
+		}
+	}
 	if earlyCount > 0 && lateCount > 0 {
 		earlyMean := float64(earlyWaiters) / float64(earlyCount)
 		lateMean := float64(lateWaiters) / float64(lateCount)

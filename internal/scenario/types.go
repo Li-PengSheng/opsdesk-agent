@@ -36,24 +36,26 @@ type ServiceMetricsObservation struct {
 
 // MetricSample is one timestamped observation used to derive arbitrary supported windows.
 type MetricSample struct {
-	Timestamp              time.Time `json:"timestamp"`
-	QPS                    float64   `json:"qps"`
-	P95LatencyMS           int64     `json:"p95_latency_ms"`
-	P99LatencyMS           int64     `json:"p99_latency_ms"`
-	ErrorRate5xx           float64   `json:"error_rate_5xx"`
-	ConnectionPoolUsagePct float64   `json:"connection_pool_usage_percent"`
-	ConnectionWaiters      int       `json:"connection_waiters"`
+	Timestamp              time.Time          `json:"timestamp"`
+	QPS                    float64            `json:"qps"`
+	P95LatencyMS           int64              `json:"p95_latency_ms"`
+	P99LatencyMS           int64              `json:"p99_latency_ms"`
+	ErrorRate5xx           float64            `json:"error_rate_5xx"`
+	ConnectionPoolUsagePct float64            `json:"connection_pool_usage_percent"`
+	ConnectionWaiters      int                `json:"connection_waiters"`
+	Signals                map[string]float64 `json:"signals,omitempty"`
 }
 
 // MetricsWindow contains the metrics observed over one named time window.
 type MetricsWindow struct {
-	QPS                      float64 `json:"qps,omitempty"`
-	P95LatencyMS             int64   `json:"p95_latency_ms,omitempty"`
-	P99LatencyMS             int64   `json:"p99_latency_ms,omitempty"`
-	ErrorRate5xx             float64 `json:"error_rate_5xx,omitempty"`
-	ConnectionPoolUsagePct   float64 `json:"connection_pool_usage_percent,omitempty"`
-	ConnectionWaiters        int     `json:"connection_waiters,omitempty"`
-	ConnectionWaitQueueTrend string  `json:"connection_wait_queue_trend,omitempty"`
+	QPS                      float64            `json:"qps,omitempty"`
+	P95LatencyMS             int64              `json:"p95_latency_ms,omitempty"`
+	P99LatencyMS             int64              `json:"p99_latency_ms,omitempty"`
+	ErrorRate5xx             float64            `json:"error_rate_5xx,omitempty"`
+	ConnectionPoolUsagePct   float64            `json:"connection_pool_usage_percent,omitempty"`
+	ConnectionWaiters        int                `json:"connection_waiters,omitempty"`
+	ConnectionWaitQueueTrend string             `json:"connection_wait_queue_trend,omitempty"`
+	Signals                  map[string]float64 `json:"signals,omitempty"`
 }
 
 // ServiceLogsObservation contains grouped log evidence or an explicit missing-data state.

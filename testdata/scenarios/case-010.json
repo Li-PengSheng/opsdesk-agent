@@ -1,0 +1,10 @@
+{
+  "schema_version":"v0.2-b1",
+  "reference_time":"2026-12-26T10:00:00Z",
+  "ticket":{"title":"接口延迟告警","description":"近一小时出现过延迟尖峰，请确认当前是否仍在恶化","service_name":"gateway-api","priority":1},
+  "topology":{"gateway-api":["order-service"],"order-service":["postgres"],"postgres":[]},
+  "metrics":{"gateway-api":{"samples":[{"timestamp":"2026-12-26T09:10:00Z","qps":700,"p95_latency_ms":900,"p99_latency_ms":2500,"error_rate_5xx":0.18,"connection_pool_usage_percent":0,"connection_waiters":0},{"timestamp":"2026-12-26T09:30:00Z","qps":720,"p95_latency_ms":850,"p99_latency_ms":2200,"error_rate_5xx":0.15,"connection_pool_usage_percent":0,"connection_waiters":0},{"timestamp":"2026-12-26T09:45:00Z","qps":740,"p95_latency_ms":700,"p99_latency_ms":1800,"error_rate_5xx":0.10,"connection_pool_usage_percent":0,"connection_waiters":0},{"timestamp":"2026-12-26T09:52:00Z","qps":760,"p95_latency_ms":300,"p99_latency_ms":700,"error_rate_5xx":0.03,"connection_pool_usage_percent":0,"connection_waiters":0},{"timestamp":"2026-12-26T09:57:00Z","qps":755,"p95_latency_ms":110,"p99_latency_ms":180,"error_rate_5xx":0.002,"connection_pool_usage_percent":0,"connection_waiters":0},{"timestamp":"2026-12-26T09:59:00Z","qps":750,"p95_latency_ms":105,"p99_latency_ms":170,"error_rate_5xx":0.001,"connection_pool_usage_percent":0,"connection_waiters":0}]},"order-service":{"windows":{"15m":{"qps":730,"p95_latency_ms":115,"p99_latency_ms":190,"error_rate_5xx":0.001}}},"postgres":{"windows":{"15m":{"connection_pool_usage_percent":41,"connection_waiters":0}}}},
+  "logs":{"gateway-api":{"error_patterns":[{"pattern":"temporary upstream latency spike","count":28,"sample_times":["2026-12-26T09:21:00Z","2026-12-26T09:48:00Z"]}]},"order-service":{"error_patterns":[]},"postgres":{"error_patterns":[]}},
+  "deployments":{"gateway-api":[],"order-service":[],"postgres":[]},
+  "runbooks":{"gateway-api":"比较 5m、15m 与 1h，区分持续故障和已恢复尖峰。","order-service":"检查当前下游处理延迟。","postgres":"检查连接池使用量。"}
+}

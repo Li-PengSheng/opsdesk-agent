@@ -1,0 +1,10 @@
+{
+  "schema_version":"v0.2-b1",
+  "reference_time":"2026-12-28T15:00:00Z",
+  "ticket":{"title":"物流状态接口异常","description":"物流状态查询失败，当前下游观测不完整","service_name":"edge-proxy","priority":1},
+  "topology":{"edge-proxy":["fulfillment-service"],"fulfillment-service":["warehouse-db"],"warehouse-db":[]},
+  "metrics":{"edge-proxy":{"timeout":true},"fulfillment-service":{"timeout":true},"warehouse-db":{"timeout":true}},
+  "logs":{"edge-proxy":{"unavailable":true},"fulfillment-service":{"unavailable":true},"warehouse-db":{"unavailable":true}},
+  "deployments":{"edge-proxy":[],"fulfillment-service":[],"warehouse-db":[]},
+  "runbooks":{"edge-proxy":"数据源恢复后检查物流查询链路。","fulfillment-service":"等待日志与指标恢复后检查下游调用。","warehouse-db":"确认数据库监控源可用。"}
+}

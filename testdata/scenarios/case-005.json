@@ -1,0 +1,10 @@
+{
+  "schema_version":"v0.2-b1",
+  "reference_time":"2026-12-26T10:00:00Z",
+  "ticket":{"title":"异步任务处理滞后","description":"任务完成时间持续增加","service_name":"gateway-api","priority":1},
+  "topology":{"gateway-api":["order-queue"],"order-queue":["kafka-cluster"],"kafka-cluster":[]},
+  "metrics":{"gateway-api":{"windows":{"15m":{"qps":420,"p95_latency_ms":900,"p99_latency_ms":1800,"error_rate_5xx":0.04}}},"order-queue":{"samples":[{"timestamp":"2026-12-26T09:10:00Z","signals":{"queue_depth":400,"queue_latency_ms":5000}},{"timestamp":"2026-12-26T09:30:00Z","signals":{"queue_depth":600,"queue_latency_ms":7000}},{"timestamp":"2026-12-26T09:45:00Z","signals":{"queue_depth":1000,"queue_latency_ms":10000}},{"timestamp":"2026-12-26T09:52:00Z","signals":{"queue_depth":2400,"queue_latency_ms":60000}},{"timestamp":"2026-12-26T09:57:00Z","signals":{"queue_depth":3800,"queue_latency_ms":120000}},{"timestamp":"2026-12-26T09:59:00Z","signals":{"queue_depth":4500,"queue_latency_ms":180000}}]},"kafka-cluster":{"windows":{"15m":{"signals":{"broker_available":3}}}}},
+  "logs":{"gateway-api":{"error_patterns":[]},"order-queue":{"error_patterns":[{"pattern":"queue depth increasing; oldest message age rising","count":51,"sample_times":["2026-12-26T09:53:00Z","2026-12-26T09:59:00Z"]}]},"kafka-cluster":{"error_patterns":[]}},
+  "deployments":{"gateway-api":[],"order-queue":[],"kafka-cluster":[]},
+  "runbooks":{"gateway-api":"检查异步处理链路与队列消费延迟。","order-queue":"检查队列深度、消费速度和最老消息年龄。","kafka-cluster":"检查 broker 可用数和分区状态。"}
+}

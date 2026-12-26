@@ -1,0 +1,10 @@
+{
+  "schema_version":"v0.2-b1",
+  "reference_time":"2026-12-26T10:00:00Z",
+  "ticket":{"title":"订单接口疑似告警","description":"自动告警提示请求延迟可能升高","service_name":"gateway-api","priority":1},
+  "topology":{"gateway-api":["checkout-service"],"checkout-service":["postgres"],"postgres":[]},
+  "metrics":{"gateway-api":{"windows":{"5m":{"qps":120,"p95_latency_ms":38,"p99_latency_ms":55,"error_rate_5xx":0.001},"15m":{"qps":118,"p95_latency_ms":39,"p99_latency_ms":56,"error_rate_5xx":0.001},"1h":{"qps":121,"p95_latency_ms":40,"p99_latency_ms":58,"error_rate_5xx":0.001}}},"checkout-service":{"windows":{"5m":{"qps":115,"p95_latency_ms":32,"p99_latency_ms":48,"error_rate_5xx":0.001},"15m":{"qps":116,"p95_latency_ms":33,"p99_latency_ms":49,"error_rate_5xx":0.001},"1h":{"qps":117,"p95_latency_ms":34,"p99_latency_ms":50,"error_rate_5xx":0.001}}},"postgres":{"windows":{"5m":{"connection_pool_usage_percent":38,"connection_waiters":0},"15m":{"connection_pool_usage_percent":39,"connection_waiters":0},"1h":{"connection_pool_usage_percent":40,"connection_waiters":0}}}},
+  "logs":{"gateway-api":{"error_patterns":[]},"checkout-service":{"error_patterns":[]},"postgres":{"error_patterns":[]}},
+  "deployments":{"gateway-api":[],"checkout-service":[],"postgres":[]},
+  "runbooks":{"gateway-api":"检查入口延迟与错误率的实际窗口。","checkout-service":"检查请求耗时与错误日志。","postgres":"检查连接池与等待队列。"}
+}

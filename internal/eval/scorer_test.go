@@ -150,10 +150,11 @@ func TestScoreCaseScoresUncertaintyAndRejectsViolations(t *testing.T) {
 
 // TestAggregateSummaryTokenMissingRateAndP95 prevents unknown usage from being counted as zero and fixes the percentile convention.
 func TestAggregateSummaryTokenMissingRateAndP95(t *testing.T) {
-	promptKnown, completionKnown, completionPartial := 10, 5, 7
+	promptKnown, completionKnown := 10, 5
+	promptPartial, completionPartial := 3, 7
 	outcomes := []CaseRunOutcome{
 		{ExecutionSucceeded: true, Report: evalReport(agent.DiagnosisStatusSupported, ""), ToolCalls: 2, LLMCalls: 1, PromptTokens: &promptKnown, CompletionTokens: &completionKnown, DurationMS: 10},
-		{ExecutionSucceeded: true, Report: evalReport(agent.DiagnosisStatusSupported, ""), ToolCalls: 1, LLMCalls: 2, CompletionTokens: &completionPartial, DurationMS: 20},
+		{ExecutionSucceeded: true, Report: evalReport(agent.DiagnosisStatusSupported, ""), ToolCalls: 1, LLMCalls: 2, PromptTokens: &promptPartial, CompletionTokens: &completionPartial, TokenUsageMissing: true, DurationMS: 20},
 		{ExecutionSucceeded: true, Report: evalReport(agent.DiagnosisStatusSupported, ""), LLMCalls: 1, DurationMS: 30},
 	}
 	scores := make([]CaseScore, 0, len(outcomes))
@@ -168,8 +169,8 @@ func TestAggregateSummaryTokenMissingRateAndP95(t *testing.T) {
 	if summary.TokenMissingCases != 2 {
 		t.Errorf("token-missing cases = %d, want 2", summary.TokenMissingCases)
 	}
-	if summary.PromptTokensKnownTotal != 10 || summary.CompletionTokensKnownTotal != 12 || summary.KnownTokensTotal != 22 {
-		t.Errorf("known token totals prompt/completion/all = %d/%d/%d, want 10/12/22", summary.PromptTokensKnownTotal, summary.CompletionTokensKnownTotal, summary.KnownTokensTotal)
+	if summary.PromptTokensKnownTotal != 13 || summary.CompletionTokensKnownTotal != 12 || summary.KnownTokensTotal != 25 {
+		t.Errorf("known token totals prompt/completion/all = %d/%d/%d, want 13/12/25", summary.PromptTokensKnownTotal, summary.CompletionTokensKnownTotal, summary.KnownTokensTotal)
 	}
 	if summary.P95DurationMS == nil || *summary.P95DurationMS != 30 {
 		t.Errorf("P95 duration = %v, want 30ms by nearest rank", summary.P95DurationMS)

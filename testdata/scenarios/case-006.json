@@ -1,0 +1,10 @@
+{
+  "schema_version":"v0.2-b1",
+  "reference_time":"2026-12-26T10:00:00Z",
+  "ticket":{"title":"推理请求排队超时","description":"推理请求排队时间持续升高","service_name":"inference-api","priority":1},
+  "topology":{"inference-api":["inference-worker"],"inference-worker":["gpu-node"],"gpu-node":[]},
+  "metrics":{"inference-api":{"windows":{"15m":{"qps":210,"p95_latency_ms":3100,"p99_latency_ms":8000,"error_rate_5xx":0.12}}},"inference-worker":{"windows":{"15m":{"signals":{"gpu_utilization_percent":99,"gpu_memory_usage_percent":99,"inference_queue_depth":240}}}},"gpu-node":{"windows":{"15m":{"signals":{"gpu_memory_usage_percent":99,"gpu_utilization_percent":99}}}}},
+  "logs":{"inference-api":{"error_patterns":[{"pattern":"inference request queue wait timeout","count":88,"sample_times":["2026-12-26T09:54:00Z","2026-12-26T09:59:00Z"]}]},"inference-worker":{"error_patterns":[{"pattern":"GPU allocation failed: out of memory","count":44,"instance_group":"gpu-worker-*","sample_times":["2026-12-26T09:53:00Z","2026-12-26T09:58:00Z"]}]},"gpu-node":{"error_patterns":[{"pattern":"device memory pressure","count":31,"sample_times":["2026-12-26T09:55:00Z","2026-12-26T09:59:00Z"]}]}},
+  "deployments":{"inference-api":[],"inference-worker":[],"gpu-node":[]},
+  "runbooks":{"inference-api":"检查推理请求队列与 worker 容量。","inference-worker":"检查 GPU 利用率、显存与 batch 配置。","gpu-node":"检查设备显存占用与错误计数。"}
+}

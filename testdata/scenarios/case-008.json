@@ -1,0 +1,22 @@
+{
+  "schema_version": "v0.2-b1",
+  "reference_time": "2026-12-26T10:00:00Z",
+  "ticket": {"title": "订单接口 504 增多", "description": "入口监控暂不可用，请从其他来源核实下游异常", "service_name": "gateway-api", "priority": 1},
+  "topology": {"gateway-api": ["order-service"], "order-service": ["postgres"], "postgres": []},
+  "metrics": {
+    "gateway-api": {"timeout": true},
+    "order-service": {"windows": {"15m": {"qps": 620, "p95_latency_ms": 770, "p99_latency_ms": 1900, "error_rate_5xx": 0.15}}},
+    "postgres": {"windows": {"15m": {"connection_pool_usage_percent": 44, "connection_waiters": 0}}}
+  },
+  "logs": {
+    "gateway-api": {"error_patterns": []},
+    "order-service": {"error_patterns": [{"pattern": "new request path returns upstream decode error", "count": 67, "instance_group": "order-v2.5.0-*", "sample_times": ["2026-12-26T09:53:00Z", "2026-12-26T09:59:00Z"]}]},
+    "postgres": {"error_patterns": []}
+  },
+  "deployments": {
+    "gateway-api": [],
+    "order-service": [{"version": "v2.5.0", "released_at": "2026-12-26T09:51:00Z", "instances": [{"version": "v2.4.9", "count": 2, "status": "healthy"}, {"version": "v2.5.0", "count": 3, "status": "healthy"}]}],
+    "postgres": []
+  },
+  "runbooks": {"gateway-api": "入口指标不可用时，检查下游日志和近期发布。", "order-service": "按实例版本对比错误并检查近期变更。", "postgres": "检查连接池使用量和等待数。"}
+}

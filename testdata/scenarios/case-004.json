@@ -1,0 +1,10 @@
+{
+  "schema_version":"v0.2-b1",
+  "reference_time":"2026-12-26T10:00:00Z",
+  "ticket":{"title":"缓存响应变慢","description":"订单读取接口近十分钟延迟上升","service_name":"gateway-api","priority":1},
+  "topology":{"gateway-api":["web-cache"],"web-cache":["redis-cache"],"redis-cache":[]},
+  "metrics":{"gateway-api":{"windows":{"15m":{"qps":720,"p95_latency_ms":680,"p99_latency_ms":1400,"error_rate_5xx":0.09}}},"web-cache":{"windows":{"15m":{"signals":{"cache_hit_rate_percent":41,"cache_timeout_count":96,"cache_latency_ms":840}}}},"redis-cache":{"windows":{"15m":{"signals":{"cache_node_availability_percent":100}}}}},
+  "logs":{"gateway-api":{"error_patterns":[{"pattern":"cache upstream request timed out","count":74,"sample_times":["2026-12-26T09:52:00Z","2026-12-26T09:59:00Z"]}]},"web-cache":{"error_patterns":[{"pattern":"cache get timeout","count":96,"instance_group":"cache-primary","sample_times":["2026-12-26T09:51:00Z","2026-12-26T09:58:00Z"]}]},"redis-cache":{"error_patterns":[]}},
+  "deployments":{"gateway-api":[],"web-cache":[],"redis-cache":[]},
+  "runbooks":{"gateway-api":"检查缓存命中率与下游读取延迟。","web-cache":"检查缓存超时、命中率与后端连接。","redis-cache":"检查缓存节点健康状态。"}
+}

@@ -1,0 +1,10 @@
+{
+  "schema_version":"v0.2-b1",
+  "reference_time":"2026-12-28T15:00:00Z",
+  "ticket":{"title":"商品目录错误上升","description":"商品列表近期出现大量 5xx","service_name":"storefront-api","priority":1},
+  "topology":{"storefront-api":["catalog-service"],"catalog-service":["inventory-db"],"inventory-db":[]},
+  "metrics":{"storefront-api":{"windows":{"15m":{"qps":890,"p95_latency_ms":480,"p99_latency_ms":1300,"error_rate_5xx":0.12}}},"catalog-service":{"windows":{"15m":{"qps":860,"p95_latency_ms":430,"p99_latency_ms":1200,"error_rate_5xx":0.11}}},"inventory-db":{"windows":{"15m":{"connection_pool_usage_percent":39,"connection_waiters":0}}}},
+  "logs":{"storefront-api":{"error_patterns":[{"pattern":"catalog upstream returned 5xx","count":59,"sample_times":["2026-12-28T14:54:00Z","2026-12-28T14:59:00Z"]}]},"catalog-service":{"error_patterns":[{"pattern":"item decoder failed on v5.1.0 instances","count":76,"instance_group":"catalog-v5.1.0-*","sample_times":["2026-12-28T14:52:00Z","2026-12-28T14:59:00Z"]}]},"inventory-db":{"error_patterns":[]}},
+  "deployments":{"storefront-api":[],"catalog-service":[{"version":"v5.1.0","released_at":"2026-12-28T14:48:00Z","instances":[{"version":"v5.0.8","count":2,"status":"healthy"},{"version":"v5.1.0","count":3,"status":"healthy"}]}],"inventory-db":[]},
+  "runbooks":{"storefront-api":"比较入口错误与目录服务。","catalog-service":"按版本对比实例日志和近期发布。","inventory-db":"检查连接池健康度。"}
+}

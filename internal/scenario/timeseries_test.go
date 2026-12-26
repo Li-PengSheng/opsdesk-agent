@@ -113,6 +113,22 @@ func TestAggregateWindowExcludesStartBoundaryAndFutureSamples(t *testing.T) {
 	}
 }
 
+// TestAggregateWindowAveragesExtensionSignals verifies window-averaged metrics beyond the fixed core fields.
+func TestAggregateWindowAveragesExtensionSignals(t *testing.T) {
+	reference := time.Date(2026, time.December, 26, 10, 0, 0, 0, time.UTC)
+	samples := []MetricSample{
+		{Timestamp: reference.Add(-4 * time.Minute), Signals: map[string]float64{"queue_depth": 4, "cache_hit_rate_percent": 80}},
+		{Timestamp: reference.Add(-time.Minute), Signals: map[string]float64{"queue_depth": 8, "cache_hit_rate_percent": 40, "gpu_utilization_percent": 99}},
+	}
+	got, err := AggregateWindow(samples, reference, "5m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Signals["queue_depth"] != 6 || got.Signals["cache_hit_rate_percent"] != 60 || got.Signals["gpu_utilization_percent"] != 99 {
+		t.Errorf("averaged signals = %+v, want queue=6 cache_hit=60 gpu=99", got.Signals)
+	}
+}
+
 func TestAggregateWindowRejectsEmptySamplesAndUnsupportedWindows(t *testing.T) {
 	reference := time.Date(2026, time.December, 26, 10, 0, 0, 0, time.UTC)
 	if _, err := AggregateWindow(nil, reference, "5m"); !errors.Is(err, ErrNoSamplesInWindow) {

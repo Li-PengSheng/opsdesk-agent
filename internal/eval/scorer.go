@@ -40,6 +40,7 @@ type CaseRunOutcome struct {
 	ToolCalls          int                    `json:"tool_calls"`
 	LLMCalls           int                    `json:"llm_calls"`
 	BudgetExceeded     bool                   `json:"budget_exceeded"`
+	TokenUsageMissing  bool                   `json:"token_usage_missing"`
 	PromptTokens       *int                   `json:"prompt_tokens"`
 	CompletionTokens   *int                   `json:"completion_tokens"`
 	DurationMS         int64                  `json:"duration_ms"`
@@ -62,6 +63,7 @@ type CaseScore struct {
 	ToolCalls              int      `json:"tool_calls"`
 	LLMCalls               int      `json:"llm_calls"`
 	BudgetExceeded         bool     `json:"budget_exceeded"`
+	TokenUsageMissing      bool     `json:"token_usage_missing"`
 	PromptTokens           *int     `json:"prompt_tokens"`
 	CompletionTokens       *int     `json:"completion_tokens"`
 	DurationMS             int64    `json:"duration_ms"`
@@ -109,8 +111,8 @@ func ScoreCase(spec EvalCaseSpec, run CaseRunOutcome) CaseScore {
 		RootCauseApplicable:    spec.HasDefiniteRootCause,
 		InconclusiveApplicable: spec.ExpectedStatus == agent.DiagnosisStatusInconclusive,
 		ToolCalls:              nonNegative(run.ToolCalls), LLMCalls: nonNegative(run.LLMCalls),
-		BudgetExceeded: run.BudgetExceeded,
-		PromptTokens:   copyInt(run.PromptTokens), CompletionTokens: copyInt(run.CompletionTokens),
+		BudgetExceeded: run.BudgetExceeded, TokenUsageMissing: run.TokenUsageMissing,
+		PromptTokens: copyInt(run.PromptTokens), CompletionTokens: copyInt(run.CompletionTokens),
 		DurationMS: nonNegativeInt64(run.DurationMS),
 		Violations: make([]string, 0),
 	}
@@ -201,7 +203,7 @@ func AggregateSummary(scores []CaseScore) EvalSummary {
 		if score.BudgetExceeded {
 			summary.BudgetExhaustions++
 		}
-		if score.PromptTokens == nil || score.CompletionTokens == nil {
+		if score.TokenUsageMissing || score.PromptTokens == nil || score.CompletionTokens == nil {
 			summary.TokenMissingCases++
 		}
 		if score.PromptTokens != nil {

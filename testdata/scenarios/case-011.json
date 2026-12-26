@@ -1,0 +1,10 @@
+{
+  "schema_version":"v0.2-b1",
+  "reference_time":"2026-12-28T15:00:00Z",
+  "ticket":{"title":"结账请求超时","description":"结账接口近期大量超时","service_name":"checkout-edge","priority":1},
+  "topology":{"checkout-edge":["checkout-service"],"checkout-service":["mysql-orders"],"mysql-orders":[]},
+  "metrics":{"checkout-edge":{"windows":{"15m":{"qps":510,"p95_latency_ms":880,"p99_latency_ms":2100,"error_rate_5xx":0.13}}},"checkout-service":{"windows":{"15m":{"qps":500,"p95_latency_ms":820,"p99_latency_ms":1900,"error_rate_5xx":0.12}}},"mysql-orders":{"windows":{"15m":{"connection_pool_usage_percent":97,"connection_waiters":38,"connection_wait_queue_trend":"rising"}}}},
+  "logs":{"checkout-edge":{"error_patterns":[{"pattern":"order persistence timed out","count":44,"sample_times":["2026-12-28T14:53:00Z","2026-12-28T14:59:00Z"]}]},"checkout-service":{"error_patterns":[{"pattern":"db connection acquire wait timeout","count":103,"sample_times":["2026-12-28T14:52:00Z","2026-12-28T14:59:00Z"]}]},"mysql-orders":{"error_patterns":[{"pattern":"connection wait queue growing","count":81,"sample_times":["2026-12-28T14:54:00Z","2026-12-28T14:59:00Z"]}]}},
+  "deployments":{"checkout-edge":[],"checkout-service":[],"mysql-orders":[]},
+  "runbooks":{"checkout-edge":"沿请求链路检查下游依赖。","checkout-service":"检查数据库连接获取延迟。","mysql-orders":"检查连接使用量与等待队列。"}
+}
