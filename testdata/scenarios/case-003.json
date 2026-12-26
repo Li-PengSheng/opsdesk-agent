@@ -1,0 +1,43 @@
+{
+  "schema_version": "v0.2-b1",
+  "reference_time": "2026-12-26T10:00:00Z",
+  "ticket": {
+    "title": "订单接口错误升高",
+    "description": "订单接口最近十分钟大量 504",
+    "service_name": "gateway-api",
+    "priority": 1
+  },
+  "topology": {
+    "gateway-api": ["order-service"],
+    "order-service": ["postgres"],
+    "postgres": []
+  },
+  "metrics": {
+    "gateway-api": {
+      "timeout": true
+    },
+    "order-service": {
+      "timeout": true
+    },
+    "postgres": {
+      "timeout": true
+    }
+  },
+  "logs": {
+    "gateway-api": {
+      "unavailable": true
+    },
+    "order-service": {
+      "unavailable": true
+    },
+    "postgres": {
+      "unavailable": true
+    }
+  },
+  "deployments": {},
+  "runbooks": {
+    "gateway-api": "对照 5xx 与延迟窗口，检查上游依赖和请求链路。",
+    "order-service": "检查请求处理延迟、依赖调用结果与实例状态。",
+    "postgres": "检查连接使用量、等待情况与服务可用性。"
+  }
+}

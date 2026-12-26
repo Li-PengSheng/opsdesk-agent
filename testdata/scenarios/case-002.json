@@ -1,0 +1,95 @@
+{
+  "schema_version": "v0.2-b1",
+  "reference_time": "2026-12-26T10:00:00Z",
+  "ticket": {
+    "title": "订单接口错误升高",
+    "description": "订单接口最近十分钟大量 504",
+    "service_name": "gateway-api",
+    "priority": 1
+  },
+  "topology": {
+    "gateway-api": ["order-service"],
+    "order-service": ["postgres"],
+    "postgres": []
+  },
+  "metrics": {
+    "gateway-api": {
+      "windows": {
+        "15m": {
+          "qps": 1195,
+          "p95_latency_ms": 970,
+          "p99_latency_ms": 2560,
+          "error_rate_5xx": 0.16
+        }
+      }
+    },
+    "order-service": {
+      "windows": {
+        "15m": {
+          "qps": 1190,
+          "p95_latency_ms": 910,
+          "p99_latency_ms": 2390,
+          "error_rate_5xx": 0.15
+        }
+      }
+    },
+    "postgres": {
+      "windows": {
+        "15m": {
+          "connection_pool_usage_percent": 42,
+          "connection_waiters": 0,
+          "connection_wait_queue_trend": "stable"
+        }
+      }
+    }
+  },
+  "logs": {
+    "gateway-api": {
+      "error_patterns": [
+        {
+          "pattern": "upstream returned HTTP 5xx",
+          "count": 86,
+          "sample_times": ["2026-12-26T09:54:31Z", "2026-12-26T09:59:10Z"]
+        }
+      ]
+    },
+    "order-service": {
+      "error_patterns": [
+        {
+          "pattern": "order request handler returned HTTP 5xx",
+          "count": 72,
+          "instance_group": "order-v2.4.1-*",
+          "sample_times": ["2026-12-26T09:51:05Z", "2026-12-26T09:58:40Z"]
+        },
+        {
+          "pattern": "order request handler returned HTTP 5xx",
+          "count": 1,
+          "instance_group": "order-v2.4.0-*",
+          "sample_times": ["2026-12-26T09:57:18Z"]
+        }
+      ]
+    },
+    "postgres": {
+      "error_patterns": []
+    }
+  },
+  "deployments": {
+    "gateway-api": [],
+    "order-service": [
+      {
+        "version": "v2.4.1",
+        "released_at": "2026-12-26T09:47:00Z",
+        "instances": [
+          {"version": "v2.4.0", "count": 3, "status": "healthy"},
+          {"version": "v2.4.1", "count": 2, "status": "healthy"}
+        ]
+      }
+    ],
+    "postgres": []
+  },
+  "runbooks": {
+    "gateway-api": "对照 5xx 与延迟窗口，检查上游依赖和请求链路。",
+    "order-service": "检查请求处理延迟、依赖调用结果与实例状态。",
+    "postgres": "检查连接使用量、等待情况与服务可用性。"
+  }
+}

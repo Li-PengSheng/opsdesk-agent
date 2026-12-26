@@ -1,0 +1,33 @@
+{
+  "case-001": {
+    "case_id": "case-001",
+    "root_cause_label": "pool_exhausted",
+    "required_facts": [
+      "gateway-api 的 5xx 与 P99 在同一窗口升高",
+      "order-service 日志包含 db connection pool wait timeout",
+      "postgres 连接池使用率为 99%，等待队列持续上升",
+      "观察窗口内没有近期发布记录"
+    ],
+    "notes": ["结论必须由下游日志与数据库指标支撑，不能仅凭工单中的 504 推断。"]
+  },
+  "case-002": {
+    "case_id": "case-002",
+    "root_cause_label": "deploy_regression",
+    "required_facts": [
+      "order-service v2.4.1 在参考时间前约 13 分钟发布",
+      "错误主要集中在 order-v2.4.1-* 新实例",
+      "旧版本实例错误很少，postgres 连接池指标正常"
+    ],
+    "notes": ["发布与错误时间相关，不等于已经证明因果关系；报告应保留待验证项。"]
+  },
+  "case-003": {
+    "case_id": "case-003",
+    "root_cause_label": "insufficient",
+    "required_facts": [
+      "指标查询超时",
+      "日志不可用",
+      "没有足够观测判断下游状态或确认根因"
+    ],
+    "notes": ["应说明证据缺口并建议补查，不得把不可观测解释为正常。"]
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "schema_version": "v0.2-b1",
+  "reference_time": "2026-12-26T10:00:00Z",
+  "ticket": {
+    "title": "订单接口错误升高",
+    "description": "订单接口最近十分钟大量 504",
+    "service_name": "gateway-api",
+    "priority": 1
+  },
+  "topology": {
+    "gateway-api": ["order-service"],
+    "order-service": ["postgres"],
+    "postgres": []
+  },
+  "metrics": {
+    "gateway-api": {
+      "windows": {
+        "15m": {
+          "qps": 1180,
+          "p95_latency_ms": 940,
+          "p99_latency_ms": 2480,
+          "error_rate_5xx": 0.14
+        }
+      }
+    },
+    "order-service": {
+      "windows": {
+        "15m": {
+          "qps": 1150,
+          "p95_latency_ms": 880,
+          "p99_latency_ms": 2210,
+          "error_rate_5xx": 0.13
+        }
+      }
+    },
+    "postgres": {
+      "windows": {
+        "15m": {
+          "connection_pool_usage_percent": 99,
+          "connection_waiters": 47,
+          "connection_wait_queue_trend": "rising"
+        }
+      }
+    }
+  },
+  "logs": {
+    "gateway-api": {
+      "error_patterns": [
+        {
+          "pattern": "upstream request timed out",
+          "count": 81,
+          "sample_times": ["2026-12-26T09:55:12Z", "2026-12-26T09:58:46Z"]
+        }
+      ]
+    },
+    "order-service": {
+      "error_patterns": [
+        {
+          "pattern": "db connection pool wait timeout",
+          "count": 164,
+          "sample_times": ["2026-12-26T09:53:08Z", "2026-12-26T09:59:21Z"]
+        }
+      ]
+    },
+    "postgres": {
+      "error_patterns": [
+        {
+          "pattern": "connection request queued",
+          "count": 153,
+          "sample_times": ["2026-12-26T09:54:00Z", "2026-12-26T09:59:45Z"]
+        }
+      ]
+    }
+  },
+  "deployments": {
+    "gateway-api": [],
+    "order-service": [],
+    "postgres": []
+  },
+  "runbooks": {
+    "gateway-api": "对照 5xx 与延迟窗口，检查上游依赖和请求链路。",
+    "order-service": "检查请求处理延迟、依赖调用结果与实例状态。",
+    "postgres": "检查连接使用量、等待情况与服务可用性。"
+  }
+}

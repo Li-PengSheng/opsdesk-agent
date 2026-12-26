@@ -1,0 +1,73 @@
+{
+  "baseline_version": "v0.1.1",
+  "capture_mode": "existing offline demo mock with built-in static fixtures",
+  "scope_note": "One actual run against the common gateway-api ticket. This records the pre-scenario baseline; it is not a per-case comparison.",
+  "ticket": {
+    "title": "订单接口错误升高",
+    "description": "订单接口最近十分钟大量 504",
+    "service_name": "gateway-api",
+    "priority": 1
+  },
+  "steps": [
+    {
+      "attempt_no": 1,
+      "step_no": 1,
+      "tool_name": "get_ticket",
+      "input_json": {"ticket_id": 900001},
+      "output_json": {
+        "description": "订单接口最近十分钟大量 504",
+        "priority": 1,
+        "service_name": "gateway-api",
+        "title": "订单接口错误升高"
+      },
+      "status": 0
+    },
+    {
+      "attempt_no": 1,
+      "step_no": 2,
+      "tool_name": "query_service_metrics",
+      "input_json": {"service_name": "gateway-api", "window": "15m"},
+      "output_json": {
+        "source": "fixture",
+        "service_name": "gateway-api",
+        "window": "15m",
+        "metrics": {
+          "qps": 1200,
+          "p95_latency_ms": 900,
+          "p99_latency_ms": 2400,
+          "error_rate_5xx": 0.12,
+          "cpu_usage_percent": 82,
+          "memory_usage_percent": 71,
+          "gpu_memory_percent": 0,
+          "queue_depth": 0
+        }
+      },
+      "status": 0
+    },
+    {
+      "attempt_no": 1,
+      "step_no": 3,
+      "tool_name": "get_runbook",
+      "input_json": {"service_name": "gateway-api"},
+      "output_json": {
+        "service_name": "gateway-api",
+        "runbook": "排查 gateway-api：\n1. 对照 504 错误率与 P99 延迟，确认异常时间段。\n2. 检查上游依赖延迟、连接池耗尽和近期变更。\n3. 结合请求 trace 定位慢请求；任何配置变更交由人工确认。"
+      },
+      "status": 0
+    }
+  ],
+  "result": {
+    "summary": "离线演示诊断：结论基于内置 fixture 数据。",
+    "suspected_root_cause": "fixture 场景显示 504 和 P99 延迟偏高；可能与上游响应变慢有关，需人工验证。",
+    "evidence": [
+      {"step_no": 1, "detail": "get_ticket 返回了当前任务绑定的工单快照。"},
+      {"step_no": 2, "detail": "query_service_metrics 返回了 source=fixture 的模拟指标。"},
+      {"step_no": 3, "detail": "get_runbook 返回了服务对应的内置排障手册。"}
+    ],
+    "recommended_actions": [
+      "先对照真实监控与工单信息验证该推断。",
+      "需要变更配置或扩缩容时，由人工确认后执行。"
+    ],
+    "needs_human_confirmation": true
+  }
+}
