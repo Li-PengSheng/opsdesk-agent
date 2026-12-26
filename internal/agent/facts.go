@@ -1,0 +1,331 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// Fact is one normalized, addressable observation extracted from a successful tool result.
+type Fact struct {
+	FactID     string `json:"fact_id"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Value      any    `json:"value"`
+	Unit       string `json:"unit,omitempty"`
+	ObservedAt string `json:"observed_at,omitempty"`
+	Service    string `json:"service,omitempty"`
+	Source     string `json:"source"`
+}
+
+// FormatValue formats the original fact value with its unit and avoids noisy decimal padding.
+func (f Fact) FormatValue() string {
+	value := formatFactValue(f.Value)
+	return value + f.Unit
+}
+
+func formatFactValue(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return "null"
+	case string:
+		return v
+	case json.Number:
+		return v.String()
+	case float32:
+		return strconv.FormatFloat(float64(v), 'f', -1, 32)
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(v)
+	case int8:
+		return strconv.FormatInt(int64(v), 10)
+	case int16:
+		return strconv.FormatInt(int64(v), 10)
+	case int32:
+		return strconv.FormatInt(int64(v), 10)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case uint:
+		return strconv.FormatUint(uint64(v), 10)
+	case uint8:
+		return strconv.FormatUint(uint64(v), 10)
+	case uint16:
+		return strconv.FormatUint(uint64(v), 10)
+	case uint32:
+		return strconv.FormatUint(uint64(v), 10)
+	case uint64:
+		return strconv.FormatUint(v, 10)
+	default:
+		encoded, err := json.Marshal(value)
+		if err == nil {
+			return string(encoded)
+		}
+		return fmt.Sprint(value)
+	}
+}
+
+// ExtractStepFacts deterministically extracts addressable facts from one supported tool result.
+// Fact IDs follow the explicit append order and are stable for the same step and output.
+func ExtractStepFacts(stepNo int32, toolName string, output json.RawMessage) []Fact {
+	if stepNo < 1 || !json.Valid(output) {
+		return nil
+	}
+
+	var facts []Fact
+	appendFact := func(kind, name string, value any, unit, observedAt, service, source string) {
+		facts = append(facts, Fact{
+			FactID:     fmt.Sprintf("s%d_f%d", stepNo, len(facts)+1),
+			Kind:       kind,
+			Name:       name,
+			Value:      value,
+			Unit:       unit,
+			ObservedAt: observedAt,
+			Service:    service,
+			Source:     source,
+		})
+	}
+
+	switch toolName {
+	case "query_service_metrics":
+		var result struct {
+			Source      string `json:"source"`
+			ServiceName string `json:"service_name"`
+			Window      string `json:"window"`
+			Metrics     struct {
+				QPS                      *float64 `json:"qps"`
+				P95LatencyMS             *int64   `json:"p95_latency_ms"`
+				P99LatencyMS             *int64   `json:"p99_latency_ms"`
+				ErrorRate5xx             *float64 `json:"error_rate_5xx"`
+				ConnectionPoolUsagePct   *float64 `json:"connection_pool_usage_percent"`
+				ConnectionWaiters        *int     `json:"connection_waiters"`
+				ConnectionWaitQueueTrend *string  `json:"connection_wait_queue_trend"`
+			} `json:"metrics"`
+		}
+		if json.Unmarshal(output, &result) != nil {
+			return nil
+		}
+		source := supportedFactSource(result.Source, "fixture")
+		metric := result.Metrics
+		if metric.QPS != nil && *metric.QPS != 0 {
+			appendFact("metric", "qps", *metric.QPS, "qps", result.Window, result.ServiceName, source)
+		}
+		if metric.P95LatencyMS != nil && *metric.P95LatencyMS != 0 {
+			appendFact("metric", "p95_latency_ms", *metric.P95LatencyMS, "ms", result.Window, result.ServiceName, source)
+		}
+		if metric.P99LatencyMS != nil && *metric.P99LatencyMS != 0 {
+			appendFact("metric", "p99_latency_ms", *metric.P99LatencyMS, "ms", result.Window, result.ServiceName, source)
+		}
+		if metric.ErrorRate5xx != nil && *metric.ErrorRate5xx != 0 {
+			appendFact("metric", "error_rate_5xx", *metric.ErrorRate5xx, "ratio", result.Window, result.ServiceName, source)
+		}
+		if metric.ConnectionPoolUsagePct != nil && *metric.ConnectionPoolUsagePct != 0 {
+			appendFact("metric", "connection_pool_usage_percent", *metric.ConnectionPoolUsagePct, "%", result.Window, result.ServiceName, source)
+		}
+		if metric.ConnectionWaiters != nil && *metric.ConnectionWaiters != 0 {
+			appendFact("metric", "connection_waiters", *metric.ConnectionWaiters, "count", result.Window, result.ServiceName, source)
+		}
+		if metric.ConnectionWaitQueueTrend != nil && *metric.ConnectionWaitQueueTrend != "" {
+			appendFact("metric", "connection_wait_queue_trend", *metric.ConnectionWaitQueueTrend, "", result.Window, result.ServiceName, source)
+		}
+
+	case "query_service_logs":
+		var result struct {
+			Source      string `json:"source"`
+			ServiceName string `json:"service_name"`
+			Window      string `json:"window"`
+			ErrorGroups []struct {
+				Pattern       string `json:"pattern"`
+				Count         int    `json:"count"`
+				InstanceGroup string `json:"instance_group"`
+			} `json:"error_groups"`
+		}
+		if json.Unmarshal(output, &result) != nil {
+			return nil
+		}
+		source := supportedFactSource(result.Source, "fixture")
+		for _, group := range result.ErrorGroups {
+			value := struct {
+				Pattern       string `json:"pattern"`
+				Count         int    `json:"count"`
+				InstanceGroup string `json:"instance_group"`
+				Window        string `json:"window"`
+			}{group.Pattern, group.Count, group.InstanceGroup, result.Window}
+			appendFact("log_group", "error_group", value, "", result.Window, result.ServiceName, source)
+		}
+
+	case "get_recent_deployments":
+		var result struct {
+			Source      string `json:"source"`
+			ServiceName string `json:"service_name"`
+			Deployments []struct {
+				Version    string `json:"version"`
+				ReleasedAt string `json:"released_at"`
+			} `json:"deployments"`
+		}
+		if json.Unmarshal(output, &result) != nil {
+			return nil
+		}
+		source := supportedFactSource(result.Source, "fixture")
+		for _, deployment := range result.Deployments {
+			value := struct {
+				Version    string `json:"version"`
+				ReleasedAt string `json:"released_at"`
+			}{deployment.Version, deployment.ReleasedAt}
+			appendFact("deployment", "deployment", value, "", deployment.ReleasedAt, result.ServiceName, source)
+		}
+
+	case "get_service_dependencies":
+		var result struct {
+			Source       string   `json:"source"`
+			ServiceName  string   `json:"service_name"`
+			Dependencies []string `json:"dependencies"`
+		}
+		if json.Unmarshal(output, &result) != nil {
+			return nil
+		}
+		if result.Dependencies == nil {
+			result.Dependencies = []string{}
+		}
+		appendFact("dependency", "dependencies", result.Dependencies, "", "", result.ServiceName, supportedFactSource(result.Source, "fixture"))
+
+	case "get_ticket":
+		var result struct {
+			ServiceName string `json:"service_name"`
+			Title       string `json:"title"`
+			Description string `json:"description"`
+		}
+		if json.Unmarshal(output, &result) != nil {
+			return nil
+		}
+		appendFact("ticket", "service_name", result.ServiceName, "", "", result.ServiceName, "ticket_snapshot")
+		appendFact("ticket", "title", result.Title, "", "", result.ServiceName, "ticket_snapshot")
+		appendFact("ticket", "description", result.Description, "", "", result.ServiceName, "ticket_snapshot")
+
+	case "get_runbook":
+		var result struct {
+			ServiceName string `json:"service_name"`
+			Runbook     string `json:"runbook"`
+		}
+		if json.Unmarshal(output, &result) != nil {
+			return nil
+		}
+		if result.Runbook != "" {
+			appendFact("runbook", "runbook", result.Runbook, "", "", result.ServiceName, "fixture")
+		}
+	}
+	return facts
+}
+
+func supportedFactSource(source, fallback string) string {
+	switch source {
+	case "fixture", "live":
+		return source
+	default:
+		return fallback
+	}
+}
+
+// AttachFactsToToolOutput preserves a tool's JSON object fields and adds its extracted facts array.
+func AttachFactsToToolOutput(output json.RawMessage, facts []Fact) (json.RawMessage, error) {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(output, &object); err != nil || object == nil {
+		if err == nil {
+			err = fmt.Errorf("tool output must be a JSON object")
+		}
+		return nil, fmt.Errorf("attach facts: %w", err)
+	}
+	if facts == nil {
+		facts = []Fact{}
+	}
+	encodedFacts, err := json.Marshal(facts)
+	if err != nil {
+		return nil, fmt.Errorf("marshal facts: %w", err)
+	}
+	object["facts"] = encodedFacts
+	attached, err := json.Marshal(object)
+	if err != nil {
+		return nil, fmt.Errorf("marshal tool output with facts: %w", err)
+	}
+	return attached, nil
+}
+
+// FactCitation is the pair a report uses to reference one extracted fact.
+type FactCitation struct {
+	StepNo int    `json:"step_no"`
+	FactID string `json:"fact_id"`
+}
+
+// FactIndex stores facts for exactly one job attempt and never accepts failed-step facts.
+type FactIndex struct {
+	jobID     int64
+	attemptNo int32
+	facts     map[factIndexKey]Fact
+}
+
+type factIndexKey struct {
+	stepNo int32
+	factID string
+}
+
+// NewFactIndex creates an empty in-memory fact index bound to one job and attempt.
+func NewFactIndex(jobID int64, attemptNo int32) *FactIndex {
+	return &FactIndex{
+		jobID:     jobID,
+		attemptNo: attemptNo,
+		facts:     make(map[factIndexKey]Fact),
+	}
+}
+
+// RecordStep records facts only when the supplied job, attempt, and success status match this index.
+func (i *FactIndex) RecordStep(jobID int64, attemptNo, stepNo int32, status int16, facts []Fact) {
+	if i == nil || jobID != i.jobID || attemptNo != i.attemptNo || stepNo < 1 || status != stepStatusSuccess {
+		return
+	}
+	prefix := fmt.Sprintf("s%d_f", stepNo)
+	for _, fact := range facts {
+		if !strings.HasPrefix(fact.FactID, prefix) {
+			continue
+		}
+		factOrdinal, err := strconv.Atoi(strings.TrimPrefix(fact.FactID, prefix))
+		if err != nil || factOrdinal < 1 {
+			continue
+		}
+		i.facts[factIndexKey{stepNo: stepNo, factID: fact.FactID}] = fact
+	}
+}
+
+// Lookup returns a fact only when all job, attempt, step, and fact identifiers match the index.
+func (i *FactIndex) Lookup(jobID int64, attemptNo, stepNo int32, factID string) (Fact, bool) {
+	if i == nil || jobID != i.jobID || attemptNo != i.attemptNo || stepNo < 1 || factID == "" {
+		return Fact{}, false
+	}
+	fact, ok := i.facts[factIndexKey{stepNo: stepNo, factID: factID}]
+	return fact, ok
+}
+
+// ResolveCitations validates unique citations against this attempt and returns their original facts.
+func (i *FactIndex) ResolveCitations(jobID int64, attemptNo int32, refs []FactCitation) ([]Fact, error) {
+	if i == nil || jobID != i.jobID || attemptNo != i.attemptNo {
+		return nil, fmt.Errorf("%w: fact index scope mismatch", ErrInvalidDiagnosisReport)
+	}
+	resolved := make([]Fact, 0, len(refs))
+	seen := make(map[factIndexKey]struct{}, len(refs))
+	for _, ref := range refs {
+		if ref.StepNo < 1 || int64(ref.StepNo) > int64(^uint32(0)>>1) || ref.FactID == "" {
+			return nil, fmt.Errorf("%w: invalid fact citation", ErrInvalidDiagnosisReport)
+		}
+		key := factIndexKey{stepNo: int32(ref.StepNo), factID: ref.FactID}
+		if _, duplicate := seen[key]; duplicate {
+			return nil, fmt.Errorf("%w: duplicate fact citation step_no=%d fact_id=%q", ErrInvalidDiagnosisReport, ref.StepNo, ref.FactID)
+		}
+		seen[key] = struct{}{}
+		fact, ok := i.Lookup(jobID, attemptNo, key.stepNo, key.factID)
+		if !ok {
+			return nil, fmt.Errorf("%w: unknown fact citation step_no=%d fact_id=%q", ErrInvalidDiagnosisReport, ref.StepNo, ref.FactID)
+		}
+		resolved = append(resolved, fact)
+	}
+	return resolved, nil
+}
