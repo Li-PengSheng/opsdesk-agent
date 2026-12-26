@@ -1,6 +1,6 @@
 # OpsDesk 后续开发计划
 
-> **下一步 · B1**　构造三个工单描述相同、实际根因不同的故障案例（连接池耗尽 / 发布回归 / 证据不足），先用当前版本跑出基线结果。A1～A5 已验收，A6 已完成全量测试与文档同步（两分钟演示录像与 `govulncheck` 留作后续补录）。
+> **下一步 · C1**　为成功工具输出提取结构化 `facts`（含 `fact_id`），模型仅提交 `step_no` + `fact_id` 引用，程序校验归属并回填原值，彻底堵住 B4 实测中出现的“步号与事实错位”。A1～A5、B1～B5 已验收；A6 的两分钟演示录像与 `govulncheck` 留作后续补录。
 
 ## 打开项目先看这里
 
@@ -37,7 +37,7 @@
 | 第 4 周 | D · v0.3 | 运维文档检索、引用和检索前后对照 |
 | 第 5 周 | E · v0.4 | 多实例故障验证、压测报告、真实运行演示 |
 
-**贯穿约束**：保留 Go 原生 Loop、单仓 API 与 Worker、PostgreSQL 事实来源、RabbitMQ 至少一次投递、Redis 分级降级。工具只读，诊断成功不自动关闭工单。初始预算为每轮最多 6 次工具调用、7 次模型请求，单次工具 5 秒、模型 15 秒、总执行 45 秒、租约 60 秒。并行工具逐个计数。先测预算耗尽率再考虑调整。
+**贯穿约束**：保留 Go 原生 Loop、单仓 API 与 Worker、PostgreSQL 事实来源、RabbitMQ 至少一次投递、Redis 分级降级。工具只读，诊断成功不自动关闭工单。初始预算为每轮最多 6 次工具调用、7 次模型请求；v0.2 多服务依赖调查中 6 工具、2 跳拓扑三例均耗尽预算（3/3，100%），六步实测约 2.5 秒后，当前预算调整为最多 10 次工具调用、10 次模型请求。单次工具 5 秒、模型 15 秒、总执行 45 秒、租约 60 秒不变。并行工具逐个计数。
 
 ## A · v0.1.1 收尾
 
@@ -91,7 +91,7 @@
 | B4 | 保存两条根据中间结果做出不同下一步选择的真实轨迹。数据缺失时能停止，不能无限重复。只换最后一句回答不算路径变化 |
 | B5 | 同一案例列出两组的结论、必要证据、工具次数、耗时和失败原因。若工具集或模型不同，不能归因于自主决策 |
 
-- [ ] **B1 先做三例**。使用相同工单“订单接口最近十分钟大量 504”，固定参考时间、拓扑、数据版本与服务名。场景由测试环境注入，模型不可见案例 ID、答案或暗示根因的文件名。先跑当前版本并保存结果，再增加工具。Mock 只验证工程行为，保留简单脚本。
+- [x] **B1 先做三例**。使用相同工单“订单接口最近十分钟大量 504”，固定参考时间、拓扑、数据版本与服务名。`internal/scenario` 提供安全加载器，三例观测和评测答案分离；运行时结构不含案例 ID 或根因标签。已保存一次现有 v0.1.1 DemoMock 的共同工单运行记录，再增加工具前作为旧版基线；此记录不是三案例对照。
 
 | 案例 | 工具可观察到的事实 | 验收重点 |
 | --- | --- | --- |
@@ -99,10 +99,26 @@
 | 发布回归 | 新版本发布后错误集中于新实例，旧实例和数据库正常 | 对齐发布和异常时间，说明相关性及待验证项 |
 | 证据不足 | 指标超时，日志缺失，无法判断下游状态 | 说明缺口并建议补查，不得声称正常或确认根因 |
 
-- [ ] **B2 时序与授权**。基于同一组观测生成 5m、15m、1h 窗口，覆盖恶化、恢复和稳定。拓扑先做 gateway-api → order-service → postgres。允许范围取用户已授权服务与工单服务及其 1～2 跳可达依赖的交集，再按工具和数据类型收窄。拓扑结果也要过滤。测环路、越界、无关服务和共享数据库只允许聚合指标的情况。
-- [ ] **B3 一次加一个工具**。保留 get_ticket、query_service_metrics、get_runbook。依次添加 get_service_dependencies、query_service_logs、get_recent_deployments。每个工具单独验证 schema、权限、窗口、数量、输出上限和超时。禁止任意路径、URL、SQL、PromQL 和命令。每完成一个工具重跑三例。
-- [ ] **B4 动态决策**。允许提前结束、失败后改查其他来源、合理切换窗口。相同工具和规范化参数的无效重复要受限，保留有界重试。区分预算耗尽、模型请求失败与合法的不确定报告。任何纠正请求计入预算。检查真实调用轨迹，不硬编码调查顺序。
-- [ ] **B5 公平对照**。新工具稳定后冻结同一版本工具和数据，分别跑固定调查顺序和模型自主选工具，两组使用相同模型生成最终报告，保持权限、预算、输入一致。旧版本结果单列，避免把新增数据的收益算作自主决策收益。
+- [x] **B2 时序与授权**。基于原始采样点实现 5m、15m、1h 纯 Go 聚合，覆盖恶化、恢复、稳定和固定窗口边界；按用户授权与最多 2 跳依赖可达范围求交集，并以工具策略收窄访问。验证环路、跳数边界、无关服务、未授权下游与共享数据库策略；未接入现有工具接口，留待 B3。
+- [x] **B3 一次加一个工具**。保留 get_ticket、query_service_metrics、get_runbook；新增项依次为 get_service_dependencies、query_service_logs、get_recent_deployments。三个新工具均按任务范围授权并验证 schema、输入边界、输出上限和超时；新增场景版指标/手册工具及固定顺序六工具 Registry，三例协同测试确认指标超时、日志不可用、发布和连接池证据均与场景观测一致。禁止任意路径、URL、SQL、PromQL 和命令。
+- [x] **B4 动态决策**。允许提前结束、失败后改查其他来源、合理切换窗口。Loop 相同工具与规范化参数重复保护、超时最多一次重试及对应单测已完成；实测旧 6 次工具预算在三例中 3/3 耗尽，预算据此调整为 10 次工具与 10 次模型请求并支持满预算收敛，超时/租约保持不变。已使用 `deepseek-chat` 运行 `TestScenarioLiveB1`（3/3 PASS），保存两条依据中间日志发生第 7 步分叉的真实轨迹及 `case-003` 数据缺失收敛轨迹，详见 [b5-fixed-vs-agent-comparison.md](b5-fixed-vs-agent-comparison.md)。
+- [x] **B5 公平对照**。`RunFixedWorkflow` 与自主 Loop 共用六工具、模型客户端、数据、权限、预算和 token 上限，只改变工具调度；已使用 `deepseek-chat` 完成 `TestScenarioCompareFixedVsAgent` 三例六组对照并完整记录结论、耗时、工具次数与失败原因（含 `case-002` 偶发 `ErrInvalidDiagnosisReport` 与 `case-003` 固定流程胜出）。v0.1.1 单工单 DemoMock 基线单列，不计入公平归因。
+
+## B5 实测记录（`deepseek-chat`，2026-12-26）
+
+运行命令：`set -a; . ./.env; set +a && go test -tags=real_llm -v ./internal/agent -run TestScenarioCompareFixedVsAgent -count=1`。完整脱敏轨迹与 B4 分叉分析见 [b5-fixed-vs-agent-comparison.md](b5-fixed-vs-agent-comparison.md)；旧版记录只作独立历史参照。
+
+| 组别 | 案例 | 工具调用数 | 总耗时 | 状态 / 失败原因 | suspected_root_cause | evidence 步号 |
+| --- | --- | ---: | --- | --- | --- | --- |
+| v0.1.1 历史基线（DemoMock，非公平对照） | 共同 gateway-api 工单（单次历史样本） | 3 | 未记录 | 有报告（历史离线样本） | fixture 推测上游响应变慢，需人工验证 | 1, 2, 3 |
+| 固定流程 | case-001 | 6 | 3.262s | 成功 | 上游 order-service 请求超时或响应退化，未验证下游指标与日志 | 1, 2, 3, 4, 5, 6 |
+| 自主 Loop | case-001 | 10 | 6.246s | 成功 | postgres 连接池耗尽/连接等待积压，导致 order-service 超时与网关 504 | 1, 2, 3, 4, 5, 6, 7, 10 |
+| 固定流程 | case-002 | 6 | 2.933s | 成功 | 上游 order-service 异常返回 5xx 或超时，缺少下游指标与日志 | 1, 2, 3, 4, 5, 6 |
+| 自主 Loop | case-002 | 10 | 7.671s | 失败（`ErrInvalidDiagnosisReport`） | 10 步已查全日志/postgres/v2.4.1 发布，最终自由 JSON 偶发未过校验（上轮 9 步 `7.547s` 成功锁定 v2.4.1） | — |
+| 固定流程 | case-003 | 6 | 3.651s | 成功 | 目前无法确定根因，指标与日志缺失（更快、工具调用更少） | 1, 4, 5, 6 |
+| 自主 Loop | case-003 | 10 | 5.229s | 成功 | 现有观测不足以区分具体根因，需人工进一步确认 | 1, 3, 7, 9, 10 |
+
+历史基线来源：[v0.1.1-gateway-api.json](../testdata/baselines/v0.1.1-gateway-api.json)。它使用旧版三工具与 DemoMock，时长未采集，且不是三个 B1 场景各自的结果；不可和本轮 A/B 样本混算。
 
 ## C · v0.2 可信报告、追踪与评测
 
@@ -204,3 +220,12 @@
 | 2026-12-25 | A1～A4 | 失败步骤禁止作证据、解码层 `*bool` 校验 `needs_human_confirmation`、工具输入/未知工具名/工单快照/执行错误审计脱敏、指标与手册工具绑定任务快照服务范围（fail-closed） | `go test -v ./internal/agent ./internal/service -count=1`、`go test -race ./...`、`go vet ./...` 全通过 | 进入 A5 真实模型验证 |
 | 2026-12-25 | A5 | 完善 `systemPrompt` JSON 字段约束并接入 `deepseek-chat`（`LLM_MODE=openai` + `source=fixture`）实测典型故障、过载、证据不足、不可信工单 4 类场景，落盘脱敏记录 [real-model-verification.md](real-model-verification.md) | Job 48～51 全部 `SUCCEEDED`，A1～A4 防线真实触发 | 真实模型外部超时未单独注入（由 Mock 验收覆盖）；Gemini 3.x `extra_content` 兼容性已单列记录 |
 | 2026-12-25 | A6（部分） | 运行全量测试与 6 项端到端验收，同步更新 README 与 ROADMAP | `make check`、`make integration`、`make acceptance`（6/6 PASS，`-race`）全通过 | `govulncheck` 与两分钟演示录像待补；可进入 B1 |
+| 2026-12-26 | B1 | 新增三例隔离场景数据与严格加载器，固定共同工单/拓扑/参考时间并保存一次 v0.1.1 DemoMock 基线 | `go test ./internal/scenario -count=1`、`make check`、`git diff --check` 通过 | B1 场景数据尚未接入 Worker 工具 |
+| 2026-12-26 | B2 | 增加窗口聚合与任务级依赖授权纯逻辑，补齐两例原始采样点和授权/聚合边界测试 | `make check`（含全量测试、`-race`、`go vet`）与 `git diff --check` 通过 | B3 再逐个接入现有工具 |
+| 2026-12-26 | B3-1 | 新增 `get_service_dependencies`，按任务范围枚举服务、执行前授权并过滤拓扑下游，保持 A3 审计脱敏与结果上限 | `go test ./internal/agent -run TestGetServiceDependencies -count=1`、`make check`、`git diff --check` 通过 | B3-2 添加日志查询工具 |
+| 2026-12-26 | B3-2 | 新增 `query_service_logs`，实现任务权限、窗口/limit校验、样例时间过滤、凭证脱敏、缺失数据错误反馈与输出上限 | `go test ./internal/agent -run TestQueryServiceLogs -count=1`、`make check`、`git diff --check` 通过 | B3-3 添加发布查询工具 |
+| 2026-12-26 | B3-3 | 新增发布查询工具、场景版 metrics/runbook 和固定顺序六工具 Registry；覆盖三例观测、窗口过滤排序、权限前置、审计脱敏与输出上限 | `go test ./internal/agent -count=1`、`make check`（全量测试、`-race`、`go vet`）、`git diff --check` 通过 | 进入 B4 动态决策 |
+| 2026-12-26 | B4（第一步） | Loop 按工具名与 canonical JSON 参数拦截已成功/非超时失败的重复调用；超时仅允许一次重试。重复拦截仍消耗预算并产生脱敏失败审计，Prompt 引导自主切换来源与停止条件；新增仅 `real_llm` tag 编译的三例手动实测 | 定向重复/窗口切换/超时重试/预算分类测试、`make check`（全量测试、`-race`、`go vet`）、`git diff --check` 通过；tagged 实测在无配置时按设计 skip | 未运行 B1 真实模型三例：当前环境没有 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`；本地配置后执行 `go test -tags real_llm ./internal/agent -run TestScenarioLiveB1 -count=1 -v` 并记录分叉轨迹 |
+| 2026-12-26 | B4 预算调整 | 根据 v0.2 六工具、2 跳拓扑三例全部耗尽 `MaxToolCalls=6`（3/3，100%）且六步约 2.5 秒的实测，将工具和模型预算改为 10/10；保留硬预算错误语义 | 定向 `internal/agent` 测试与 `make check`（全量测试、`-race`、`go vet`）通过；live tag 测试在缺少 LLM 配置时按设计 skip | 真实模型三例尚待配置 `LLM_*` 后运行并记录 |
+| 2026-12-26 | B5（实现待实测） | 新增 `RunFixedWorkflow` 固定六步基线和 `TestScenarioCompareFixedVsAgent`；同步记录执行契约与独立的 v0.1.1 DemoMock 历史样本 | `go test ./internal/agent -run 'TestRunFixedWorkflow' -count=1`、`go test -race ./...` 通过；`go test -tags=real_llm -v ./internal/agent -run TestScenarioCompareFixedVsAgent -count=1` 因缺少 `LLM_*` 按设计 skip；`git diff --check` 通过 | 固定流程/自主 Loop 的真实模型三例对照尚未运行；配置本地环境变量后按 B5 表格记录六组结果，完成前不勾选 B5、不进入阶段 C |
+| 2026-12-26 | B4～B5 实测收官 | 修复固定流程无 `tools` 传 `tool` 角色导致的 HTTP 400 与 Loop 满工具预算收敛（`Tools: nil`）；使用 `deepseek-chat` 完成 B4 动态分叉与 B5 六组公平对照并归档 [b5-fixed-vs-agent-comparison.md](b5-fixed-vs-agent-comparison.md) | `go test -race ./...` 通过；`TestScenarioLiveB1` 3/3 PASS（19.69s）；`TestScenarioCompareFixedVsAgent` 完整记录 6 组结果（保留 `case-002` 偶发 `ErrInvalidDiagnosisReport` 与 `case-003` 固定流程胜出） | 阶段 B 收官；进入 C1 结构化 `fact_id` 事实引用校验 |
