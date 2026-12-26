@@ -31,6 +31,18 @@ type ServiceMetricsObservation struct {
 	Timeout     bool                     `json:"timeout,omitempty"`
 	Unavailable bool                     `json:"unavailable,omitempty"`
 	Windows     map[string]MetricsWindow `json:"windows,omitempty"`
+	Samples     []MetricSample           `json:"samples,omitempty"`
+}
+
+// MetricSample is one timestamped observation used to derive arbitrary supported windows.
+type MetricSample struct {
+	Timestamp              time.Time `json:"timestamp"`
+	QPS                    float64   `json:"qps"`
+	P95LatencyMS           int64     `json:"p95_latency_ms"`
+	P99LatencyMS           int64     `json:"p99_latency_ms"`
+	ErrorRate5xx           float64   `json:"error_rate_5xx"`
+	ConnectionPoolUsagePct float64   `json:"connection_pool_usage_percent"`
+	ConnectionWaiters      int       `json:"connection_waiters"`
 }
 
 // MetricsWindow contains the metrics observed over one named time window.

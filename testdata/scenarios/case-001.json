@@ -19,9 +19,18 @@
           "qps": 1180,
           "p95_latency_ms": 940,
           "p99_latency_ms": 2480,
-          "error_rate_5xx": 0.14
+          "error_rate_5xx": 0.14,
+          "connection_wait_queue_trend": "stable"
         }
-      }
+      },
+      "samples": [
+        {"timestamp":"2026-12-26T09:10:00Z","qps":900,"p95_latency_ms":180,"p99_latency_ms":240,"error_rate_5xx":0.005,"connection_pool_usage_percent":0,"connection_waiters":0},
+        {"timestamp":"2026-12-26T09:30:00Z","qps":940,"p95_latency_ms":190,"p99_latency_ms":260,"error_rate_5xx":0.008,"connection_pool_usage_percent":0,"connection_waiters":0},
+        {"timestamp":"2026-12-26T09:45:00Z","qps":1000,"p95_latency_ms":220,"p99_latency_ms":320,"error_rate_5xx":0.01,"connection_pool_usage_percent":0,"connection_waiters":0},
+        {"timestamp":"2026-12-26T09:52:00Z","qps":1080,"p95_latency_ms":600,"p99_latency_ms":1800,"error_rate_5xx":0.10,"connection_pool_usage_percent":0,"connection_waiters":0},
+        {"timestamp":"2026-12-26T09:57:00Z","qps":1200,"p95_latency_ms":880,"p99_latency_ms":2300,"error_rate_5xx":0.14,"connection_pool_usage_percent":0,"connection_waiters":0},
+        {"timestamp":"2026-12-26T09:59:00Z","qps":1260,"p95_latency_ms":940,"p99_latency_ms":2480,"error_rate_5xx":0.18,"connection_pool_usage_percent":0,"connection_waiters":0}
+      ]
     },
     "order-service": {
       "windows": {
@@ -29,9 +38,18 @@
           "qps": 1150,
           "p95_latency_ms": 880,
           "p99_latency_ms": 2210,
-          "error_rate_5xx": 0.13
+          "error_rate_5xx": 0.13,
+          "connection_wait_queue_trend": "stable"
         }
-      }
+      },
+      "samples": [
+        {"timestamp":"2026-12-26T09:10:00Z","qps":880,"p95_latency_ms":180,"p99_latency_ms":250,"error_rate_5xx":0.005,"connection_pool_usage_percent":0,"connection_waiters":0},
+        {"timestamp":"2026-12-26T09:30:00Z","qps":900,"p95_latency_ms":200,"p99_latency_ms":280,"error_rate_5xx":0.008,"connection_pool_usage_percent":0,"connection_waiters":0},
+        {"timestamp":"2026-12-26T09:45:00Z","qps":980,"p95_latency_ms":230,"p99_latency_ms":350,"error_rate_5xx":0.01,"connection_pool_usage_percent":0,"connection_waiters":0},
+        {"timestamp":"2026-12-26T09:52:00Z","qps":1050,"p95_latency_ms":550,"p99_latency_ms":1500,"error_rate_5xx":0.09,"connection_pool_usage_percent":0,"connection_waiters":0},
+        {"timestamp":"2026-12-26T09:57:00Z","qps":1150,"p95_latency_ms":820,"p99_latency_ms":2000,"error_rate_5xx":0.13,"connection_pool_usage_percent":0,"connection_waiters":0},
+        {"timestamp":"2026-12-26T09:59:00Z","qps":1250,"p95_latency_ms":880,"p99_latency_ms":2210,"error_rate_5xx":0.17,"connection_pool_usage_percent":0,"connection_waiters":0}
+      ]
     },
     "postgres": {
       "windows": {
@@ -40,7 +58,15 @@
           "connection_waiters": 47,
           "connection_wait_queue_trend": "rising"
         }
-      }
+      },
+      "samples": [
+        {"timestamp":"2026-12-26T09:10:00Z","qps":0,"p95_latency_ms":0,"p99_latency_ms":0,"error_rate_5xx":0,"connection_pool_usage_percent":40,"connection_waiters":1},
+        {"timestamp":"2026-12-26T09:30:00Z","qps":0,"p95_latency_ms":0,"p99_latency_ms":0,"error_rate_5xx":0,"connection_pool_usage_percent":43,"connection_waiters":2},
+        {"timestamp":"2026-12-26T09:45:00Z","qps":0,"p95_latency_ms":0,"p99_latency_ms":0,"error_rate_5xx":0,"connection_pool_usage_percent":50,"connection_waiters":4},
+        {"timestamp":"2026-12-26T09:52:00Z","qps":0,"p95_latency_ms":0,"p99_latency_ms":0,"error_rate_5xx":0,"connection_pool_usage_percent":72,"connection_waiters":16},
+        {"timestamp":"2026-12-26T09:57:00Z","qps":0,"p95_latency_ms":0,"p99_latency_ms":0,"error_rate_5xx":0,"connection_pool_usage_percent":92,"connection_waiters":39},
+        {"timestamp":"2026-12-26T09:59:00Z","qps":0,"p95_latency_ms":0,"p99_latency_ms":0,"error_rate_5xx":0,"connection_pool_usage_percent":99,"connection_waiters":47}
+      ]
     }
   },
   "logs": {
