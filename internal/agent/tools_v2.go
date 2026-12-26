@@ -300,3 +300,411 @@ func cloneServiceLogs(
 	}
 	return cloned
 }
+
+type getRecentDeploymentsTool struct {
+	scope   scenario.TaskScope
+	refTime time.Time
+	lookup  func(serviceName string) ([]scenario.DeploymentRecord, bool)
+}
+
+// NewGetRecentDeploymentsTool creates a bounded deployment lookup over an isolated scenario copy.
+func NewGetRecentDeploymentsTool(scope scenario.TaskScope, sc scenario.Scenario) Tool {
+	deployments := cloneDeployments(sc.Deployments)
+	return &getRecentDeploymentsTool{
+		scope:   scope,
+		refTime: sc.ReferenceTime,
+		lookup: func(serviceName string) ([]scenario.DeploymentRecord, bool) {
+			records, ok := deployments[serviceName]
+			return records, ok
+		},
+	}
+}
+
+func (t *getRecentDeploymentsTool) Definition() ToolDefinition {
+	return ToolDefinition{
+		Name:        string(scenario.ToolDeployments),
+		Description: "Return recent deployment records for a task-authorized service.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"service_name": map[string]any{
+					"type": "string",
+					"enum": append([]string{}, t.scope.AllowedServicesForTool(scenario.ToolDeployments)...),
+				},
+				"window": map[string]any{
+					"type": "string",
+					"enum": []string{"5m", "15m", "1h", "24h"},
+				},
+				"limit": map[string]any{
+					"type":    "integer",
+					"default": 5,
+					"minimum": 1,
+					"maximum": 20,
+				},
+			},
+			"required":             []string{"service_name", "window"},
+			"additionalProperties": false,
+		},
+	}
+}
+
+func (t *getRecentDeploymentsTool) Execute(
+	ctx context.Context,
+	args json.RawMessage,
+) (json.RawMessage, error) {
+	_, result, err := t.ExecuteAudited(ctx, args)
+	return result, err
+}
+
+// ExecuteAudited validates the bounded query and task authorization before reading deployments.
+func (t *getRecentDeploymentsTool) ExecuteAudited(
+	ctx context.Context,
+	args json.RawMessage,
+) (normalizedInput, result json.RawMessage, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	var input struct {
+		ServiceName string          `json:"service_name"`
+		Window      string          `json:"window"`
+		Limit       json.RawMessage `json:"limit,omitempty"`
+	}
+	if err := decodeToolArgs(args, &input); err != nil {
+		return nil, nil, ErrInvalidToolArg
+	}
+	duration, ok := deploymentWindowDuration(input.Window)
+	if !ok {
+		return nil, nil, ErrInvalidToolArg
+	}
+	limit := 5
+	if len(input.Limit) > 0 {
+		if strings.TrimSpace(string(input.Limit)) == "null" || json.Unmarshal(input.Limit, &limit) != nil {
+			return nil, nil, ErrInvalidToolArg
+		}
+	}
+	if limit == 0 {
+		limit = 5
+	}
+	if limit < 1 || limit > 20 {
+		return nil, nil, ErrInvalidToolArg
+	}
+	if !t.scope.CanAccess(input.ServiceName, scenario.ToolDeployments) || t.lookup == nil {
+		return nil, nil, ErrInvalidToolArg
+	}
+
+	normalizedInput, err = json.Marshal(struct {
+		ServiceName string `json:"service_name"`
+		Window      string `json:"window"`
+		Limit       int    `json:"limit"`
+	}{ServiceName: input.ServiceName, Window: input.Window, Limit: limit})
+	if err != nil {
+		return nil, nil, ErrInvalidToolArg
+	}
+
+	records, ok := t.lookup(input.ServiceName)
+	if !ok {
+		records = []scenario.DeploymentRecord{}
+	}
+	start := t.refTime.Add(-duration)
+	filtered := make([]scenario.DeploymentRecord, 0, len(records))
+	for _, record := range records {
+		if record.ReleasedAt.After(start) && !record.ReleasedAt.After(t.refTime) {
+			filtered = append(filtered, record)
+		}
+	}
+	sort.SliceStable(filtered, func(i, j int) bool {
+		if !filtered[i].ReleasedAt.Equal(filtered[j].ReleasedAt) {
+			return filtered[i].ReleasedAt.After(filtered[j].ReleasedAt)
+		}
+		return filtered[i].Version < filtered[j].Version
+	})
+	if len(filtered) > limit {
+		filtered = filtered[:limit]
+	}
+	if filtered == nil {
+		filtered = []scenario.DeploymentRecord{}
+	}
+
+	result, err = json.Marshal(struct {
+		Source      string                      `json:"source"`
+		ServiceName string                      `json:"service_name"`
+		Window      string                      `json:"window"`
+		Deployments []scenario.DeploymentRecord `json:"deployments"`
+	}{
+		Source:      "fixture",
+		ServiceName: input.ServiceName,
+		Window:      input.Window,
+		Deployments: filtered,
+	})
+	if err != nil {
+		return normalizedInput, nil, err
+	}
+	return normalizedInput, result, nil
+}
+
+func deploymentWindowDuration(window string) (time.Duration, bool) {
+	switch window {
+	case "5m":
+		return 5 * time.Minute, true
+	case "15m":
+		return 15 * time.Minute, true
+	case "1h":
+		return time.Hour, true
+	case "24h":
+		return 24 * time.Hour, true
+	default:
+		return 0, false
+	}
+}
+
+func cloneDeployments(
+	deployments map[string][]scenario.DeploymentRecord,
+) map[string][]scenario.DeploymentRecord {
+	cloned := make(map[string][]scenario.DeploymentRecord, len(deployments))
+	for serviceName, records := range deployments {
+		copied := make([]scenario.DeploymentRecord, len(records))
+		for i, record := range records {
+			copied[i] = record
+			copied[i].Instances = append([]scenario.DeploymentInstance(nil), record.Instances...)
+		}
+		cloned[serviceName] = copied
+	}
+	return cloned
+}
+
+type scenarioMetricsTool struct {
+	scope   scenario.TaskScope
+	refTime time.Time
+	lookup  func(serviceName string) (scenario.ServiceMetricsObservation, bool)
+}
+
+// NewScenarioMetricsTool creates a task-scoped metrics tool backed by an isolated scenario copy.
+func NewScenarioMetricsTool(scope scenario.TaskScope, sc scenario.Scenario) Tool {
+	metrics := cloneServiceMetrics(sc.Metrics)
+	return &scenarioMetricsTool{
+		scope:   scope,
+		refTime: sc.ReferenceTime,
+		lookup: func(serviceName string) (scenario.ServiceMetricsObservation, bool) {
+			observation, ok := metrics[serviceName]
+			return observation, ok
+		},
+	}
+}
+
+func (t *scenarioMetricsTool) Definition() ToolDefinition {
+	return ToolDefinition{
+		Name:        string(scenario.ToolMetrics),
+		Description: "Return scenario metrics for an authorized service and supported time window.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"service_name": map[string]any{
+					"type": "string",
+					"enum": append([]string{}, t.scope.AllowedServicesForTool(scenario.ToolMetrics)...),
+				},
+				"window": map[string]any{
+					"type": "string",
+					"enum": []string{"5m", "15m", "1h"},
+				},
+			},
+			"required":             []string{"service_name", "window"},
+			"additionalProperties": false,
+		},
+	}
+}
+
+func (t *scenarioMetricsTool) Execute(
+	ctx context.Context,
+	args json.RawMessage,
+) (json.RawMessage, error) {
+	_, result, err := t.ExecuteAudited(ctx, args)
+	return result, err
+}
+
+// ExecuteAudited enforces task scope before reading fixture metrics and aggregates raw samples when available.
+func (t *scenarioMetricsTool) ExecuteAudited(
+	ctx context.Context,
+	args json.RawMessage,
+) (normalizedInput, result json.RawMessage, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	var input struct {
+		ServiceName string `json:"service_name"`
+		Window      string `json:"window"`
+	}
+	if err := decodeToolArgs(args, &input); err != nil {
+		return nil, nil, ErrInvalidToolArg
+	}
+	if _, ok := logWindowDuration(input.Window); !ok {
+		return nil, nil, ErrInvalidToolArg
+	}
+	if !t.scope.CanAccess(input.ServiceName, scenario.ToolMetrics) || t.lookup == nil {
+		return nil, nil, ErrInvalidToolArg
+	}
+	normalizedInput, err = json.Marshal(input)
+	if err != nil {
+		return nil, nil, ErrInvalidToolArg
+	}
+
+	observation, ok := t.lookup(input.ServiceName)
+	if ok && observation.Timeout {
+		return normalizedInput, nil, context.DeadlineExceeded
+	}
+	if !ok || observation.Unavailable {
+		return normalizedInput, nil, ErrToolDataUnavailable
+	}
+
+	var metrics scenario.MetricsWindow
+	if len(observation.Samples) > 0 {
+		metrics, err = scenario.AggregateWindow(observation.Samples, t.refTime, input.Window)
+		if errors.Is(err, scenario.ErrNoSamplesInWindow) {
+			return normalizedInput, nil, ErrToolDataUnavailable
+		}
+		if err != nil {
+			return normalizedInput, nil, err
+		}
+	} else {
+		var exists bool
+		metrics, exists = observation.Windows[input.Window]
+		if !exists {
+			return normalizedInput, nil, ErrToolDataUnavailable
+		}
+	}
+
+	result, err = json.Marshal(struct {
+		Source      string                 `json:"source"`
+		ServiceName string                 `json:"service_name"`
+		Window      string                 `json:"window"`
+		Metrics     scenario.MetricsWindow `json:"metrics"`
+	}{
+		Source:      "fixture",
+		ServiceName: input.ServiceName,
+		Window:      input.Window,
+		Metrics:     metrics,
+	})
+	if err != nil {
+		return normalizedInput, nil, err
+	}
+	return normalizedInput, result, nil
+}
+
+type scenarioRunbookTool struct {
+	scope  scenario.TaskScope
+	lookup func(serviceName string) (string, bool)
+}
+
+// NewScenarioRunbookTool creates a task-scoped runbook lookup backed by an isolated scenario copy.
+func NewScenarioRunbookTool(scope scenario.TaskScope, sc scenario.Scenario) Tool {
+	runbooks := cloneRunbooks(sc.Runbooks)
+	return &scenarioRunbookTool{
+		scope: scope,
+		lookup: func(serviceName string) (string, bool) {
+			runbook, ok := runbooks[serviceName]
+			return runbook, ok
+		},
+	}
+}
+
+func (t *scenarioRunbookTool) Definition() ToolDefinition {
+	return ToolDefinition{
+		Name:        string(scenario.ToolRunbook),
+		Description: "Return the scenario runbook for a task-authorized service.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"service_name": map[string]any{
+					"type": "string",
+					"enum": append([]string{}, t.scope.AllowedServicesForTool(scenario.ToolRunbook)...),
+				},
+			},
+			"required":             []string{"service_name"},
+			"additionalProperties": false,
+		},
+	}
+}
+
+func (t *scenarioRunbookTool) Execute(
+	ctx context.Context,
+	args json.RawMessage,
+) (json.RawMessage, error) {
+	_, result, err := t.ExecuteAudited(ctx, args)
+	return result, err
+}
+
+// ExecuteAudited checks cancellation and task scope before reading the scenario's runbook.
+func (t *scenarioRunbookTool) ExecuteAudited(
+	ctx context.Context,
+	args json.RawMessage,
+) (normalizedInput, result json.RawMessage, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	var input struct {
+		ServiceName string `json:"service_name"`
+	}
+	if err := decodeToolArgs(args, &input); err != nil {
+		return nil, nil, ErrInvalidToolArg
+	}
+	if !t.scope.CanAccess(input.ServiceName, scenario.ToolRunbook) || t.lookup == nil {
+		return nil, nil, ErrInvalidToolArg
+	}
+	normalizedInput, err = json.Marshal(input)
+	if err != nil {
+		return nil, nil, ErrInvalidToolArg
+	}
+	runbook, ok := t.lookup(input.ServiceName)
+	if !ok || strings.TrimSpace(runbook) == "" {
+		return normalizedInput, nil, ErrToolDataUnavailable
+	}
+	result, err = json.Marshal(struct {
+		ServiceName string `json:"service_name"`
+		Runbook     string `json:"runbook"`
+	}{ServiceName: input.ServiceName, Runbook: runbook})
+	if err != nil {
+		return normalizedInput, nil, err
+	}
+	return normalizedInput, result, nil
+}
+
+func cloneServiceMetrics(
+	metrics map[string]scenario.ServiceMetricsObservation,
+) map[string]scenario.ServiceMetricsObservation {
+	cloned := make(map[string]scenario.ServiceMetricsObservation, len(metrics))
+	for serviceName, observation := range metrics {
+		windows := make(map[string]scenario.MetricsWindow, len(observation.Windows))
+		for window, value := range observation.Windows {
+			windows[window] = value
+		}
+		observation.Windows = windows
+		observation.Samples = append([]scenario.MetricSample(nil), observation.Samples...)
+		cloned[serviceName] = observation
+	}
+	return cloned
+}
+
+func cloneRunbooks(runbooks map[string]string) map[string]string {
+	cloned := make(map[string]string, len(runbooks))
+	for serviceName, runbook := range runbooks {
+		cloned[serviceName] = runbook
+	}
+	return cloned
+}
+
+// NewScenarioRegistry assembles all six read-only tools in their stable B3 order.
+func NewScenarioRegistry(
+	ticketID int64,
+	ticketSnapshot []byte,
+	scope scenario.TaskScope,
+	sc scenario.Scenario,
+) *Registry {
+	return NewRegistry(
+		NewGetTicketTool(ticketID, ticketSnapshot),
+		NewScenarioMetricsTool(scope, sc),
+		NewScenarioRunbookTool(scope, sc),
+		NewGetServiceDependenciesTool(scope),
+		NewQueryServiceLogsTool(scope, sc),
+		NewGetRecentDeploymentsTool(scope, sc),
+	)
+}
