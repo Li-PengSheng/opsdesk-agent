@@ -169,7 +169,23 @@
 | D4 | 分别检查“文档是否找对”和“报告是否用对”。能找到目标章节但模型仍答错时，检索命中、诊断失败，分开计分 |
 
 - [x] **D1 文档导入**。D1-1 建立 6 篇自编知识文档及固定 frontmatter/章节哈希切分器；D1-2 新增 `knowledge_documents` / `knowledge_chunks`、同版本不可覆盖冲突、active 部分唯一索引、事务幂等导入和显式版本激活/弃用。`cmd/ingest` 支持排序导入目录/单文件及 `rollback <doc_key> <version>`。迁移回滚校验、数据库集成验收均通过：重复导入不增行、哈希冲突拒绝、v2 激活将 v1 弃用、激活 v1 可读回原章节。
-- [ ] **D2 关键词基线**。先做授权过滤、错误码与服务精确匹配，再检查锁定的 PG 镜像能否启用 pg_trgm。实测“锁”“超时”“连接池”“504”和中英文混合查询的排名及查询计划。扩展不可用时保留普通关键词基线。
+- [x] **D2 关键词基线**。PG 18.7 镜像提供 `pg_trgm` 1.6；迁移安装扩展并为章节路径/正文建立 GIN trigram 索引。检索在 SQL 中先限制 `active` 与授权 `access_scope`，支持短词、中英文混合、服务约束和稳定评分排序；order scope 查询 payroll 返回 0 条，order 504 不召回 deprecated v1。
+
+D2 集成检索实测（9 条查询；正例 8 条）：
+
+| 查询 | 目标章节 | Rank | Recall@3 | MRR |
+| --- | --- | ---: | ---: | ---: |
+| `锁` | postgres-pool-postmortem / Contributing conditions | 1 | 1 | 1.000 |
+| `超时` | order-504-runbook v2 / 升级后 504 排查 | 1 | 1 | 1.000 |
+| `连接池` | order-504-runbook v2 / 数据库连接池检查 | 1 | 1 | 1.000 |
+| `504` | order-504-runbook v2 / 升级后 504 排查 | 1 | 1 | 1.000 |
+| `订单服务升级后报 504 怎么查` | order-504-runbook v2 / 升级后 504 排查 | 1 | 1 | 1.000 |
+| `gateway 504 upstream timeout` | gateway-error-codes / HTTP 504 | 1 | 1 | 1.000 |
+| `inference-worker GPU OOM` | inference-gpu-runbook / GPU pressure triage | 1 | 1 | 1.000 |
+| order 权限查询 `payroll 504` | 必须拒绝 | 0（无结果） | 0 | 0.000 |
+| `order 504`（目标为 v2，v1 不得出现） | order-504-runbook v2 / 升级后 504 排查 | 2 | 1 | 0.500 |
+
+正例汇总：Recall@3 `8/8 = 1.000`，MRR `7/8 + 0.5/8 = 0.938`。短查询 `锁`、`504`、`连接池` 的 `EXPLAIN (ANALYZE, BUFFERS)` 均实测为 `Nested Loop`：文档侧使用 `uk_knowledge_doc_one_active`，chunk 侧使用 `uk_knowledge_chunks_document_index`；文本谓词作为过滤条件，优化器未选择 trigram GIN（小语料下可接受）。最终 race 验收轮次三者 shared buffer hit 均为 8，实际执行时间分别为 0.321ms、0.369ms、0.310ms。执行命令：`go test -tags=integration -race -v -run '^TestKnowledgeSearchAuthorizationAndRetrievalBaseline$' -count=1 ./internal/acceptance`。
 - [ ] **D3 按结果扩展**。若同义表达召回不足，先更新规格与迁移方案，再评估 Embedding、pgvector 和 RRF 排名融合。固定语料与权限，分别测关键词、向量和混合检索。无可复现收益时保留简单方案。
 - [ ] **D4 接入 Agent**。只返回授权 Top-K 片段与可追溯版本。测试无匹配、过期手册、无权文档和文档中的不可信指令。比较 Recall@3/5、MRR、检索 P95，以及加入检索前后的根因准确率、引用正确率、Token 和总延迟。
 

@@ -458,6 +458,14 @@ v0.2 状态规则：`SUPPORTED` 至少引用一条当前观测事实；`SUSPECTE
 
 导入、激活、弃用都在单个短事务内执行。同一 doc_key 的导入/版本切换使用事务级 advisory lock 串行化，部分唯一索引仍是最终一致性仲裁。导入相同 doc_key/version 且 document content_hash 相同返回 unchanged，不重复写 chunks；相同版本哈希不一致返回 `ErrKnowledgeVersionConflict`，不覆盖既有版本。新 active 版本先将旧 active 降为 deprecated，再写入文档和全部 chunks；任一步失败整体回滚。`ActivateVersion` 将目标版本设为 active 并把其他版本降为 deprecated；目标不存在返回 `pgx.ErrNoRows`。`DeprecateVersion` 只将目标版本设为 deprecated，允许该 doc_key 暂时没有 active 版本。D1-2 同时提供目录/单文件导入及显式 `rollback <doc_key> <version>` 命令，不做关键词检索或 Agent 接入。
 
+### 6.17 D2 关键词检索与授权过滤
+
+锁定的 PostgreSQL `18.7` 镜像实测 `pg_available_extensions` 提供 `pg_trgm`，默认版本 `1.6`（检查时数据库尚未安装）。迁移 `000004` 在 `public` schema 安装 `pg_trgm`（`IF NOT EXISTS`），为 `knowledge_chunks.section_path` 与 `content` 建 GIN `gin_trgm_ops` 索引；降级只删除本迁移的两个索引，不删除共享扩展。检索谓词需兼容 1～2 字短词与中英文混合文本：章节路径/正文 `ILIKE` 子串匹配，或 `word_similarity(query, section_path || ' ' || content) >= 0.15`。
+
+权限过滤必须在任何文本匹配前置执行：`AllowedScopes` 为空（包括清理空白后为空）或查询为空时直接返回空结果且不访问数据库；SQL 必须同时要求 `d.status = 'active'` 与 `d.access_scope = ANY(allowed_scopes)`，可选服务过滤使用 `d.service = ANY(services)`。旧版 deprecated 文档及未授权 scope 不得进入候选集。排序得分包含精确服务偏好、错误码/章节标题命中加分和 `word_similarity`，按 score 降序、版本降序、chunk_index 升序，再用稳定键打破并列；结果上限 10。
+
+D2 集成评测固定覆盖短词、中英文混合和负例，输出每个目标章节的 rank、Recall@3、MRR；“order 权限查询 payroll”必须零结果，“order 504”不得返回 deprecated v1。对“锁”“504”“连接池”实跑 `EXPLAIN (ANALYZE, BUFFERS)` 并保存实际计划；小语料优化器选择 Seq Scan 属正常观测，不据此虚称索引生效。
+
 ---
 
 ---

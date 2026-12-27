@@ -15,11 +15,11 @@ source: internal-runbook
 
 ### 升级后 504 排查
 
-Compare the affected instances with the previous stable release. Inspect rollout timestamps and determine whether 504 errors cluster on new instances before attributing the regression to the release.
+Compare the affected instances with the previous stable release. Inspect rollout timestamps, request 超时 (timeout) counts, and whether 504 errors cluster on new instances before attributing the regression to the release. For 订单服务升级后报 504, compare the new rollout with the previous stable release.
 
 ### 数据库连接池检查
 
-Compare connection-pool usage and waiters over short and long windows. A high pool watermark together with rising waiters supports a pool-saturation hypothesis; a runbook alone is not evidence of a live incident.
+Compare 连接池 (connection-pool) usage and waiters over short and long windows. A high pool watermark together with rising waiters supports a pool-saturation hypothesis; a runbook alone is not evidence of a live incident.
 
 ## 人工处置边界
 

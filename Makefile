@@ -40,8 +40,8 @@ check:
 	$(GO) vet ./...
 
 integration:
-	cat db/migrations/000001_init.up.sql db/migrations/000002_job_llm_calls.up.sql db/migrations/000003_knowledge_base.up.sql db/migrations_test.sql \
-		db/migrations/000003_knowledge_base.down.sql db/migrations/000002_job_llm_calls.down.sql db/migrations/000001_init.down.sql | \
+	cat db/migrations/000001_init.up.sql db/migrations/000002_job_llm_calls.up.sql db/migrations/000003_knowledge_base.up.sql db/migrations/000004_knowledge_trgm.up.sql db/migrations_test.sql \
+		db/migrations/000004_knowledge_trgm.down.sql db/migrations/000003_knowledge_base.down.sql db/migrations/000002_job_llm_calls.down.sql db/migrations/000001_init.down.sql | \
 		docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U opsdesk \
 		-c 'BEGIN; CREATE SCHEMA migration_test; SET LOCAL search_path = migration_test' \
 		-f - -c 'DROP SCHEMA migration_test RESTRICT; ROLLBACK'

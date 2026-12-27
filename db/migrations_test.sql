@@ -36,4 +36,23 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'knowledge_chunks.document_id is missing';
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
+        RAISE EXCEPTION 'pg_trgm extension is not installed';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_indexes
+        WHERE schemaname = current_schema()
+          AND indexname = 'idx_knowledge_chunks_section_path_trgm'
+          AND indexdef LIKE '%gin_trgm_ops%'
+    ) THEN
+        RAISE EXCEPTION 'section_path trigram GIN index is missing';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_indexes
+        WHERE schemaname = current_schema()
+          AND indexname = 'idx_knowledge_chunks_content_trgm'
+          AND indexdef LIKE '%gin_trgm_ops%'
+    ) THEN
+        RAISE EXCEPTION 'content trigram GIN index is missing';
+    END IF;
 END $$;

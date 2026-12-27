@@ -15,7 +15,7 @@ A connection-pool saturation event increased request wait time for dependent ser
 
 ## Contributing conditions
 
-The pool wait queue grew while connection usage approached its configured limit. Alerting on both signals provided better context than a single utilization threshold.
+The pool wait queue grew while connection usage approached its configured limit. The timeline also recorded database 锁等待 (lock waits) alongside connection-pool wait timeouts. Alerting on both signals provided better context than a single utilization threshold.
 
 ## Follow-up
 

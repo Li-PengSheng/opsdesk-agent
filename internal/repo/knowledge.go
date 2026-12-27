@@ -18,6 +18,8 @@ var (
 	ErrKnowledgeVersionConflict = errors.New("knowledge document version conflict")
 	// ErrInvalidKnowledgeInput indicates that metadata and chunks do not describe one valid document version.
 	ErrInvalidKnowledgeInput = errors.New("invalid knowledge document input")
+	// ErrInvalidKnowledgeSearchLimit indicates that a caller supplied a negative result limit.
+	ErrInvalidKnowledgeSearchLimit = errors.New("invalid knowledge search limit")
 )
 
 // IngestOutcome reports whether an import inserted a version or recognized an identical replay.
@@ -29,6 +31,34 @@ const (
 	// IngestUnchanged means the same version and document hash were already stored.
 	IngestUnchanged IngestOutcome = "unchanged"
 )
+
+// KnowledgeSearchFilter carries both the caller's authorization scope and optional relevance hints.
+// PreferredService affects ranking only; Services is an additional restrictive filter.
+type KnowledgeSearchFilter struct {
+	AllowedScopes    []string
+	Query            string
+	Services         []string
+	PreferredService string
+	Limit            int
+}
+
+// KnowledgeHit is one authorized active document chunk with its stable relevance score.
+type KnowledgeHit struct {
+	DocKey      string
+	Version     int
+	Title       string
+	Service     string
+	DocType     string
+	AccessScope string
+	Status      string
+	Source      string
+	ChunkIndex  int
+	SectionPath string
+	Content     string
+	Score       float64
+}
+
+const maxKnowledgeSearchResults = 10
 
 // KnowledgeRepo persists immutable document versions and their searchable chunks.
 type KnowledgeRepo struct {
@@ -252,4 +282,89 @@ func validKnowledgeHash(hash string) bool {
 		}
 	}
 	return true
+}
+
+const knowledgeSearchSQL = `
+SELECT d.doc_key, d.version, d.title, d.service, d.doc_type, d.access_scope,
+       d.status, d.source, c.chunk_index, c.section_path, c.content,
+       (
+           CASE WHEN $2 <> '' AND d.service = $2 THEN 2.0 ELSE 0.0 END
+         + CASE WHEN d.doc_type = 'error_code'
+                     AND (d.title ILIKE '%' || $1 || '%' OR c.content ILIKE '%' || $1 || '%')
+                THEN 1.5 ELSE 0.0 END
+         + CASE WHEN c.section_path ILIKE '%' || $1 || '%' THEN 1.0 ELSE 0.0 END
+         + word_similarity($1, c.section_path || ' ' || c.content)
+       )::double precision AS score
+FROM knowledge_chunks AS c
+JOIN knowledge_documents AS d ON d.id = c.document_id
+WHERE d.status = 'active'
+  AND d.access_scope = ANY($3::text[])
+  AND (COALESCE(cardinality($4::text[]), 0) = 0 OR d.service = ANY($4::text[]))
+  AND (
+      c.section_path ILIKE '%' || $1 || '%'
+      OR c.content ILIKE '%' || $1 || '%'
+      OR word_similarity($1, c.section_path || ' ' || c.content) >= 0.15
+  )
+ORDER BY score DESC, d.version DESC, c.chunk_index ASC, d.doc_key ASC, c.id ASC
+LIMIT $5
+`
+
+// SearchChunks filters active status and access scope in SQL before returning any text match.
+// Empty scopes or a blank query fail closed without touching the database; service filters can only
+// narrow the authorized set. The final doc_key/chunk ID ties make otherwise equal rankings repeatable.
+func (r *KnowledgeRepo) SearchChunks(ctx context.Context, filter KnowledgeSearchFilter) ([]KnowledgeHit, error) {
+	query := strings.TrimSpace(filter.Query)
+	allowedScopes := normalizedSearchValues(filter.AllowedScopes)
+	if query == "" || len(allowedScopes) == 0 {
+		return []KnowledgeHit{}, nil
+	}
+	if filter.Limit < 0 {
+		return nil, ErrInvalidKnowledgeSearchLimit
+	}
+	limit := filter.Limit
+	if limit == 0 || limit > maxKnowledgeSearchResults {
+		limit = maxKnowledgeSearchResults
+	}
+
+	services := normalizedSearchValues(filter.Services)
+	preferredService := strings.TrimSpace(filter.PreferredService)
+	rows, err := r.pool.Query(ctx, knowledgeSearchSQL, query, preferredService, allowedScopes, services, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	hits := make([]KnowledgeHit, 0)
+	for rows.Next() {
+		var hit KnowledgeHit
+		if err := rows.Scan(
+			&hit.DocKey, &hit.Version, &hit.Title, &hit.Service, &hit.DocType,
+			&hit.AccessScope, &hit.Status, &hit.Source, &hit.ChunkIndex,
+			&hit.SectionPath, &hit.Content, &hit.Score,
+		); err != nil {
+			return nil, err
+		}
+		hits = append(hits, hit)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return hits, nil
+}
+
+func normalizedSearchValues(values []string) []string {
+	result := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	return result
 }

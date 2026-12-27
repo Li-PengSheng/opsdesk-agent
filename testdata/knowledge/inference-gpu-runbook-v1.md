@@ -11,7 +11,7 @@ source: internal-runbook
 
 ## GPU pressure triage
 
-Compare GPU memory utilization with inference queue depth and request latency over the same interval. High utilization alone does not establish that requests are failing.
+For inference-worker, compare GPU memory utilization with inference queue depth and request latency over the same interval. GPU OOM errors and high utilization are distinct observations; utilization alone does not establish that requests are failing.
 
 ### Instance-level comparison
 

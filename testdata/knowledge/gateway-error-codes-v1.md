@@ -11,7 +11,7 @@ source: internal-error-catalog
 
 ## HTTP 504
 
-A 504 indicates that the gateway did not receive a timely response from an upstream dependency. It identifies a request symptom, not a root cause. Check current upstream latency, timeout logs, and release history before assigning a cause.
+A 504 indicates a gateway upstream timeout: the gateway did not receive a timely response from an upstream dependency. It identifies a request symptom, not a root cause. Check current upstream latency, timeout logs, and release history before assigning a cause.
 
 ## HTTP 502
 
