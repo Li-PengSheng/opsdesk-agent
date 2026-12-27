@@ -224,22 +224,29 @@ CREATE TABLE job_steps (
 ```
 
 ### 4.5 `outbox_events`（可靠事件发布表）
-* 状态枚举：`0 = PENDING`，`1 = SENT`（故障持续退避，不静默丢弃）
+* 状态枚举：`0 = PENDING`，`1 = SENT`，`2 = PUBLISHING`（故障持续退避，不静默丢弃）
 
 ```sql
 CREATE TABLE outbox_events (
     id                BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     job_id            BIGINT NOT NULL REFERENCES diagnosis_jobs(id),
     payload           JSONB NOT NULL,
-    status            SMALLINT NOT NULL DEFAULT 0 CHECK (status IN (0,1)),
+    status            SMALLINT NOT NULL DEFAULT 0 CHECK (status IN (0,1,2)),
     available_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     publish_attempts  INT NOT NULL DEFAULT 0,
     last_error        TEXT,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    sent_at           TIMESTAMPTZ
+    sent_at           TIMESTAMPTZ,
+    publish_token     UUID,
+    lease_until       TIMESTAMPTZ,
+    CONSTRAINT ck_outbox_publish_lease CHECK (
+        (status = 2 AND publish_token IS NOT NULL AND lease_until IS NOT NULL)
+        OR (status <> 2 AND publish_token IS NULL AND lease_until IS NULL)
+    )
 );
 
 CREATE INDEX idx_outbox_publish ON outbox_events (status, available_at, id);
+CREATE INDEX idx_outbox_publishing_lease ON outbox_events (status, lease_until, id) WHERE status = 2;
 ```
 
 ### 4.6 `job_llm_calls`（安全的模型调用元数据）
@@ -291,10 +298,13 @@ RETURNING id;
 - 无返回 ID：结束事务，在新查询中按 user_id 与 key 查已有记录，hash 一致则返回已有 ID，hash 不一致返回 409。不允许先 SELECT 再无约束 INSERT。
 - 任务使用提交时工单快照；编辑工单不会改变已创建任务的诊断输入。
 
-### 5.2 Outbox Publisher（单实例）
+### 5.2 Outbox Publisher（多实例抢占与租约栅栏）
 
-每 2–5 秒查询 PENDING 且 available_at <= NOW() 的事件，按 id 排序取 50 条。一次仅一个 in-flight publish。MQ 使用 durable queue、persistent message、mandatory publish 以及 Publisher Confirm；必须处理不可路由 basic.return、Nack、连接断开与确认超时。只有成功路由且确认后才更新状态 SENT；网络操作不放在长 DB 事务中。
-发布失败持续指数退避（上限 60 秒），超过 10 次记录告警日志，不能静默标 DEAD 使任务永久 PENDING；连接恢复后继续发布。确认成功但 DB 更新失败可能重复投递，属 at-least-once 契约。v0.1 只运行一个 Publisher，不实现多实例扫表。
+多个 Publisher 每 2–5 秒轮询，按 id 升序用一条短事务 `WITH candidate ... FOR UPDATE SKIP LOCKED` 抢占最多 50 条：候选为到期的 PENDING，或租约已过期的 PUBLISHING。抢占时写 `status = PUBLISHING`、随机 UUID v4 `publish_token` 和 `lease_until`。事务提交后立即释放行锁；持久化状态与租约保证锁释放后其他实例不能在租约有效期内重领同一事件。租约到期后事件可被新实例接管并换发令牌。
+
+MQ 网络 I/O 必须在数据库事务之外执行。每次扫描生成一个新的发布令牌，批内事件由该令牌持有者顺序发布；考虑一批最多 50 条、单次确认超时 5 秒，发布租约取 5 分钟，以覆盖批次串行处理窗口并留出余量。Publisher 使用 durable queue、persistent message、mandatory publish 以及 Publisher Confirm；必须处理不可路由 basic.return、Nack、连接断开与确认超时。确认成功后仅当 `id + status=PUBLISHING + publish_token + lease_until>NOW()` 同时匹配才置 SENT 并清空令牌/租约；发布失败也只能用同一栅栏条件退避回 PENDING、递增失败次数并清空令牌/租约。旧令牌写入必须返回未更新，不能覆盖新持有者。
+
+发布失败持续指数退避（上限 60 秒），超过 10 次记录告警日志，不能静默标 DEAD 使任务永久丢失。确认已成功但 SENT 写入失败或租约交接期间可能重复投递，语义仍是 at-least-once，消费者必须幂等；不得宣称 exactly-once。降级 `000005` 前须先停止所有 Publisher；down migration 会把遗留 PUBLISHING 事件复位为 PENDING 再移除租约列/索引并恢复旧状态约束，可能对已到达 Broker 的事件再次投递。
 
 ### 5.3 Worker 原子抢占与防僵尸覆盖
 

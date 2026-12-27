@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rabbitmq/amqp091-go"
 	"github.com/redis/go-redis/v9"
@@ -155,6 +154,7 @@ func newIsolatedAcceptanceEnv(t *testing.T, base *acceptanceEnv) *acceptanceEnv 
 		"000002_job_llm_calls.up.sql",
 		"000003_knowledge_base.up.sql",
 		"000004_knowledge_trgm.up.sql",
+		"000005_outbox_claiming.up.sql",
 	} {
 		migration, err := os.ReadFile("../../db/migrations/" + migrationName)
 		if err != nil {
@@ -920,6 +920,7 @@ func TestAcceptance_LLMTimeoutAutoRetry(t *testing.T) {
 	defer cancel()
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
+	var retryPublisherSeq uint64
 	for {
 		current, err := env.job.GetByID(ctx, userID, job.ID)
 		if err != nil {
@@ -932,20 +933,22 @@ func TestAcceptance_LLMTimeoutAutoRetry(t *testing.T) {
 			break
 		}
 
-		var eventID int64
-		var payload []byte
-		err = env.pool.QueryRow(ctx, `
-			SELECT id, payload FROM outbox_events
-			WHERE job_id = $1 AND status = 0 AND available_at <= NOW()
-			ORDER BY id ASC LIMIT 1
-		`, job.ID).Scan(&eventID, &payload)
-		if err == nil {
-			publishConfirmedMessage(t, ctx, publisherCh, confirms, queue, payload)
-			if err := outboxRepo.MarkSent(ctx, eventID); err != nil {
-				t.Fatalf("mark test retry event sent: %v", err)
+		retryPublisherSeq++
+		publishToken := fmt.Sprintf("00000000-0000-4000-8000-%012x", retryPublisherSeq)
+		events, err := outboxRepo.ClaimPendingBatch(ctx, publishToken, time.Minute, 50)
+		if err != nil {
+			t.Fatalf("claim due test retry event: %v", err)
+		}
+		for _, event := range events {
+			// The isolated database can contain unrelated historical outbox rows; only drive this test's job.
+			if event.JobID != job.ID {
+				continue
 			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("read due test retry event: %v", err)
+			publishConfirmedMessage(t, ctx, publisherCh, confirms, queue, event.Payload)
+			marked, err := outboxRepo.MarkSentFenced(ctx, event.ID, publishToken)
+			if err != nil || !marked {
+				t.Fatalf("mark test retry event sent = %t, err %v; want true,nil", marked, err)
+			}
 		}
 
 		select {

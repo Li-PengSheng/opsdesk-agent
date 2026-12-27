@@ -2,17 +2,19 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"log/slog"
+	"time"
+
 	"opsdesk-agent/internal/mq"
 	"opsdesk-agent/internal/repo"
-	"time"
 
 	"github.com/rabbitmq/amqp091-go"
 )
 
-// OutboxPublisher runs as a single poller. It publishes outside database transactions and marks
-// an event SENT only after the MQ publisher confirms routing and broker acceptance.
+// OutboxPublisher claims leased event batches and publishes outside database transactions.
+// Multiple instances may run concurrently; token-fenced updates prevent stale owners overwriting newer state.
 type OutboxPublisher struct {
 	outbox         *repo.OutboxRepo
 	mqURL          string
@@ -20,6 +22,7 @@ type OutboxPublisher struct {
 	pollInterval   time.Duration // 默认 2 * time.Second
 	batchSize      int           // 默认 50
 	publishTimeout time.Duration // 默认 5 * time.Second
+	publishLease   time.Duration // 覆盖串行处理最多 50 条的窗口
 
 	conn *amqp091.Connection
 	pub  *mq.Publisher
@@ -34,7 +37,21 @@ func NewOutboxPublisher(outbox *repo.OutboxRepo, mqURL, queueName string) *Outbo
 		pollInterval:   2 * time.Second,
 		batchSize:      50,
 		publishTimeout: 5 * time.Second,
+		publishLease:   5 * time.Minute,
 	}
+}
+
+func newPublishToken() (string, error) {
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return "", err
+	}
+	token[6] = (token[6] & 0x0f) | 0x40
+	token[8] = (token[8] & 0x3f) | 0x80
+	return fmt.Sprintf(
+		"%08x-%04x-%04x-%04x-%012x",
+		token[0:4], token[4:6], token[6:8], token[8:10], token[10:16],
+	), nil
 }
 
 // backoff exponentially delays retries and saturates before shifting can overflow.
@@ -114,51 +131,65 @@ func (p *OutboxPublisher) Run(ctx context.Context) error {
 	}
 }
 
-// PublishOnce reads a batch before any network call, then processes it sequentially so only one
-// publish is in flight. A MarkSent failure intentionally leaves the event pending for at-least-once retry.
+// PublishOnce claims a bounded batch in a short transaction, then publishes sequentially outside
+// that transaction. A fresh token fences both terminal and retry writes for this scan.
 func (p *OutboxPublisher) PublishOnce(ctx context.Context) error {
-	events, err := p.outbox.ListPending(ctx, p.batchSize)
+	publishToken, err := newPublishToken()
+	if err != nil {
+		return fmt.Errorf("create outbox publish token: %w", err)
+	}
+	events, err := p.outbox.ClaimPendingBatch(ctx, publishToken, p.publishLease, p.batchSize)
 	if err != nil {
 		return err
 	}
 
+	var firstErr error
 	for _, event := range events {
 		if err := p.ensurePublisher(); err != nil {
 			p.resetMQ()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if retryErr := p.scheduleRetry(ctx, event, err); retryErr != nil {
-				return retryErr
+			if retryErr := p.scheduleRetry(ctx, event, publishToken, err); retryErr != nil && firstErr == nil {
+				firstErr = retryErr
 			}
-			return err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 
 		publishCtx, cancel := context.WithTimeout(ctx, p.publishTimeout)
-		err := p.pub.Publish(publishCtx, event.Payload)
+		publishErr := p.pub.Publish(publishCtx, event.Payload)
 		cancel()
 
-		if err != nil {
+		if publishErr != nil {
 			p.resetMQ()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if retryErr := p.scheduleRetry(ctx, event, err); retryErr != nil {
-				return retryErr
+			if retryErr := p.scheduleRetry(ctx, event, publishToken, publishErr); retryErr != nil && firstErr == nil {
+				firstErr = retryErr
 			}
-			return err
+			if firstErr == nil {
+				firstErr = publishErr
+			}
+			continue
 		}
 
-		if err := p.outbox.MarkSent(ctx, event.ID); err != nil {
-			slog.Error(
-				"failed to mark outbox event sent",
-				"event_id", event.ID,
-				"err", err,
-			)
-			// 保持 PENDING，让下一轮重发；不要 ScheduleRetry。
+		marked, err := p.outbox.MarkSentFenced(ctx, event.ID, publishToken)
+		if err != nil {
+			slog.Error("failed to mark outbox event sent", "event_id", event.ID, "err", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if !marked {
+			slog.Warn("outbox publish lease lost before marking sent", "event_id", event.ID)
 		}
 	}
-	return nil
+	return firstErr
 }
 
 // scheduleRetry persists the next availability time; attempts are returned after the DB increment
@@ -166,11 +197,13 @@ func (p *OutboxPublisher) PublishOnce(ctx context.Context) error {
 func (p *OutboxPublisher) scheduleRetry(
 	ctx context.Context,
 	event repo.OutboxEvent,
+	publishToken string,
 	cause error,
 ) error {
-	attempts, err := p.outbox.ScheduleRetry(
+	attempts, updated, err := p.outbox.ScheduleRetryFenced(
 		ctx,
 		event.ID,
+		publishToken,
 		backoff(event.PublishAttempts+1),
 		cause.Error(),
 	)
@@ -179,6 +212,10 @@ func (p *OutboxPublisher) scheduleRetry(
 			"schedule retry for outbox event %d after %v: %w",
 			event.ID, cause, err,
 		)
+	}
+	if !updated {
+		slog.Warn("outbox retry skipped because publish lease was lost", "event_id", event.ID)
+		return nil
 	}
 	if attempts > 10 {
 		slog.Warn(

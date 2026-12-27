@@ -17,6 +17,37 @@ BEGIN
         RAISE EXCEPTION 'job_llm_calls.prompt_tokens must be nullable';
     END IF;
     IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'outbox_events'
+          AND column_name = 'publish_token' AND data_type = 'uuid'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'outbox_events'
+          AND column_name = 'lease_until' AND data_type = 'timestamp with time zone'
+    ) THEN
+        RAISE EXCEPTION 'outbox publishing lease columns are missing';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'outbox_events'::regclass AND conname = 'ck_outbox_publish_lease'
+    ) THEN
+        RAISE EXCEPTION 'outbox publishing lease check is missing';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'outbox_events'::regclass AND conname = 'outbox_events_status_check'
+          AND pg_get_constraintdef(oid) LIKE '%2%'
+    ) THEN
+        RAISE EXCEPTION 'outbox status check must include PUBLISHING';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_indexes
+        WHERE schemaname = current_schema() AND indexname = 'idx_outbox_publishing_lease'
+          AND indexdef LIKE '%WHERE (status = 2)%'
+    ) THEN
+        RAISE EXCEPTION 'outbox publishing lease index is missing';
+    END IF;
+    IF NOT EXISTS (
         SELECT 1
         FROM pg_index AS i
         JOIN pg_class AS idx ON idx.oid = i.indexrelid

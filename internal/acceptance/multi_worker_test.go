@@ -274,3 +274,90 @@ func TestAcceptance_MultiReaperSingleRecoveryAndStaleTokenFence(t *testing.T) {
 		t.Fatalf("final recovered state = status:%d attempt:%d; want SUCCEEDED attempt 2", status, attempt)
 	}
 }
+
+// TestAcceptance_OutboxPublishLeaseAndTokenFence prevents overlapping publishers from owning
+// the same event and proves an expired publisher cannot mark or retry after lease takeover.
+func TestAcceptance_OutboxPublishLeaseAndTokenFence(t *testing.T) {
+	base := newAcceptanceEnv(t)
+	env := newIsolatedAcceptanceEnv(t, base)
+	userID := env.createUser(t, newSuffix(t))
+	ticket := env.createTicket(t, userID, "outbox-publish-lease")
+	jobID := env.createPendingJob(t, userID, ticket, "outbox-lease-"+newSuffix(t))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	payload, err := json.Marshal(struct {
+		JobID           int64 `json:"job_id"`
+		ExpectedAttempt int32 `json:"expected_attempt"`
+	}{JobID: jobID, ExpectedAttempt: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var eventID int64
+	if err := env.pool.QueryRow(ctx, `
+		INSERT INTO outbox_events (job_id, payload) VALUES ($1, $2) RETURNING id
+	`, jobID, json.RawMessage(payload)).Scan(&eventID); err != nil {
+		t.Fatalf("create pending outbox event: %v", err)
+	}
+
+	outboxRepo := repo.NewOutboxRepo(env.pool)
+	publishTokenA := "00000000-0000-4000-8000-000000000061"
+	batchA, err := outboxRepo.ClaimPendingBatch(ctx, publishTokenA, 30*time.Second, 10)
+	if err != nil {
+		t.Fatalf("publisher A claim: %v", err)
+	}
+	if len(batchA) != 1 || batchA[0].ID != eventID || batchA[0].Status != repo.OutboxStatusPublishing {
+		t.Fatalf("publisher A claimed events = %+v; want the one event in PUBLISHING", batchA)
+	}
+
+	publishTokenB := "00000000-0000-4000-8000-000000000062"
+	batchB, err := outboxRepo.ClaimPendingBatch(ctx, publishTokenB, 30*time.Second, 10)
+	if err != nil {
+		t.Fatalf("publisher B claim during A lease: %v", err)
+	}
+	if len(batchB) != 0 {
+		t.Fatalf("publisher B claimed %d events during A's live lease, want 0", len(batchB))
+	}
+
+	if _, err := env.pool.Exec(ctx, `UPDATE outbox_events SET lease_until = NOW() - INTERVAL '1 second' WHERE id = $1`, eventID); err != nil {
+		t.Fatalf("expire publisher A lease: %v", err)
+	}
+	batchB, err = outboxRepo.ClaimPendingBatch(ctx, publishTokenB, 30*time.Second, 10)
+	if err != nil {
+		t.Fatalf("publisher B takeover: %v", err)
+	}
+	if len(batchB) != 1 || batchB[0].ID != eventID || batchB[0].Status != repo.OutboxStatusPublishing {
+		t.Fatalf("publisher B takeover events = %+v; want the same event reclaimed", batchB)
+	}
+	var status int16
+	var currentToken *string
+	var leaseUntil *time.Time
+	if err := env.pool.QueryRow(ctx, `
+		SELECT status, publish_token::text, lease_until FROM outbox_events WHERE id = $1
+	`, eventID).Scan(&status, &currentToken, &leaseUntil); err != nil {
+		t.Fatalf("read publisher B ownership: %v", err)
+	}
+	if status != repo.OutboxStatusPublishing || currentToken == nil || *currentToken != publishTokenB || leaseUntil == nil {
+		t.Fatalf("publisher B ownership = status:%d token:%v lease:%v", status, currentToken, leaseUntil)
+	}
+
+	if updated, err := outboxRepo.MarkSentFenced(ctx, eventID, publishTokenA); err != nil || updated {
+		t.Fatalf("publisher A stale MarkSentFenced = updated:%t err:%v; want false,nil", updated, err)
+	}
+	if attempts, updated, err := outboxRepo.ScheduleRetryFenced(ctx, eventID, publishTokenA, time.Second, "stale failure"); err != nil || updated || attempts != 0 {
+		t.Fatalf("publisher A stale ScheduleRetryFenced = attempts:%d updated:%t err:%v; want 0,false,nil", attempts, updated, err)
+	}
+
+	if updated, err := outboxRepo.MarkSentFenced(ctx, eventID, publishTokenB); err != nil || !updated {
+		t.Fatalf("publisher B MarkSentFenced = updated:%t err:%v; want true,nil", updated, err)
+	}
+	var sentAt *time.Time
+	if err := env.pool.QueryRow(ctx, `
+		SELECT status, publish_token::text, lease_until, sent_at FROM outbox_events WHERE id = $1
+	`, eventID).Scan(&status, &currentToken, &leaseUntil, &sentAt); err != nil {
+		t.Fatalf("read SENT outbox event: %v", err)
+	}
+	if status != repo.OutboxStatusSent || currentToken != nil || leaseUntil != nil || sentAt == nil {
+		t.Fatalf("final outbox state = status:%d token:%v lease:%v sent_at:%v", status, currentToken, leaseUntil, sentAt)
+	}
+}
