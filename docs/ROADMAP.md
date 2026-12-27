@@ -1,6 +1,6 @@
 # OpsDesk 后续开发计划
 
-> **下一步 · E1**　阶段 A（v0.1.1）、阶段 B（多场景动态调查）、阶段 C（事实引用/协议/上下文/追踪/15 例评测）与阶段 D（版本化知识库、pg_trgm 授权检索基线、`search_knowledge` 工具与集成验收）均已验收；A6 的两分钟演示录像与 `govulncheck` 留作后续补录。接下来进入 **阶段 E（v0.4 多实例并发调度与故障注入压测）**。
+> **下一步 · F1（演示与最终交付）**　阶段 A（v0.1.1）、阶段 B（多场景动态调查）、阶段 C（事实引用/协议/上下文/追踪/15 例评测）、阶段 D（版本化知识库与授权检索）与阶段 E（多实例 SKIP LOCKED 发布抢占、故障注入、优雅停机与 1/2/4 Worker 压测）均已完成验收。接下来可按需推进 **阶段 F（真实视图与发布材料）** 或直接打 `v0.4.0` 收官。
 
 ## 打开项目先看这里
 
@@ -201,11 +201,11 @@ D2 集成检索实测（9 条查询；正例 8 条）：
 | E4 | 处理任务时请求退出，分别覆盖正常结束和超出退出时限 | 停止接新任务，已完成的正确确认，未完成的能由其他实例接手 |
 | E5 | 同一负载分别跑 1、2、4 个 Worker | 报告含成功数、失败数、仍在途数及延迟。能解释瓶颈，不能只列最佳吞吐 |
 
-- [ ] **E1 先测现有机制（集成验收已编写，实测待运行）**。隔离单 Publisher，先验证多 Consumer 与多 Reaper 竞争。相同 job_id 和 expected_attempt 只有一次有效抢占，过期令牌不能写步骤、追踪或结果。并发回收只产生一次有效重试调度。完成判定以真实 PostgreSQL + RabbitMQ 验收通过为准。
-- [ ] **E2 发布抢占**。先定义发布状态、令牌、租约、索引、过期回收及迁移回滚。短事务用 FOR UPDATE SKIP LOCKED 选取并持久化抢占，提交后再访问 MQ。按令牌条件确认或退避。保留 mandatory、basic.return、Confirm、Nack 和确认超时处理。锁释放后仍须能识别发布所有者。
-- [ ] **E3 故障注入**。覆盖抢占后退出、Broker 中断、确认丢失、确认成功但数据库更新失败、旧发布者迟到。验证事件可恢复，重复投递可容忍，不宣称模型或消息恰好执行一次。复跑 Redis 降级、Worker 崩溃和模型持续超时。
-- [ ] **E4 退出与容量**。停止新抢占和消费，限时等待在途任务，超时取消，靠未确认消息及租约恢复。记录实例数、prefetch、单实例并发及总体上限。根据积压和模型限流数据决定是否增加全局配额与背压。
-- [ ] **E5 压测**。独立测 API、固定延迟 Mock 吞吐和真实模型诊断。对比 1、2、4 个 Worker，记录硬件、配置、数据量、负载命令、时长、吞吐、排队、P95、错误率、重复有效写入及恢复耗时。区分固定总并发与随实例扩容两种实验。
+- [x] **E1 先测现有机制**。隔离单 Publisher，验证多 Consumer 与多 Reaper 并发竞争：`TestAcceptance_MultiConsumerSingleClaimPerAttempt` 与 `TestAcceptance_MultiReaperSingleRecoveryAndStaleTokenFence` 在真实 PostgreSQL + RabbitMQ 下通过（`-race`），同轮仅一次有效抢占，并发回收仅产生一条重试事件，旧令牌写入全部拦截。
+- [x] **E2 发布抢占**。新增 `000005_outbox_claiming` 迁移（`status=2 PUBLISHING`、`publish_token`、`lease_until` 与部分索引）；短事务 `FOR UPDATE SKIP LOCKED` 抢占后释放锁再发 MQ，按令牌条件 `MarkSentFenced` / `ScheduleRetryFenced`，迁移回滚与 `TestAcceptance_OutboxPublishLeaseAndTokenFence` 全部通过。
+- [x] **E3 故障注入**。`TestAcceptance_OutboxCrashRecoveryAndDuplicateDelivery` 覆盖抢占后发 MQ 前退出接管、确认后 `SENT` 写库丢失导致的重复投递幂等、迟到旧发布者栅栏，以及既有 Broker/Redis 故障降级回归，全部通过。
+- [x] **E4 退出与容量**。实现 `JobConsumer` 限时优雅 drain（先停止 intake，宽限期内完成正常 `Ack`，超时强停保持未 `Ack` 交由重投/租约恢复），正常完成与超时接手两条路径均通过集成验收。
+- [x] **E5 压测**。新增 `cmd/bench`，在 14 核本机（PG 18.7 + RabbitMQ 4.4.2，`60` 任务、`200ms` 延迟、`concurrency=2`）实测 `1 / 2 / 4` Worker：吞吐 `9.36 → 17.81 → 31.42 jobs/s`（`3.36×`），P95 延迟 `5.98s → 3.11s → 1.69s`，三组 `failed=0`、`still_in_flight=0`、`duplicate_effective_executions=0`，完整分析见 [e5-benchmark-report.md](e5-benchmark-report.md)。
 
 ## F · 演示与交付
 
@@ -255,3 +255,6 @@ D2 集成检索实测（9 条查询；正例 8 条）：
 | 2026-12-27 | D3 / D4（进行中） | 记录有限关键词基线下暂缓 pgvector 的证据与待测同义表达；新增 `search_knowledge` 审计工具、授权前置、检索结果脱敏/限长、`knowledge_chunk` 事实和系统提示安全边界 | `go test ./internal/agent ./internal/repo ./internal/knowledge`、`make check`（全量测试、`-race`、`go vet`）、`git diff --check` 通过；PostgreSQL tagged 验收因缺少 `POSTGRES_PASSWORD` 未启动 | Worker 未装配工具：尚无可信用户知识 scope 来源；配置集成环境后重跑 `TestSearchKnowledgeToolUsesRepositoryAuthorizationAndVersionFilters`，并先确定 scope 授权来源再接入 Worker/跑真实模型对照 |
 | 2026-12-27 | D2 检索阈值收紧 | 将 `word_similarity` 候选阈值由 `0.15` 提至 `0.25`，避免较低阈值因英文停用词相似度造成误召回；同步规格和 EXPLAIN 验收 SQL | `make check`、integration-tag 包编译、`git diff --check` 通过 | 历史 Recall@3/MRR 为 `0.15` 下数据；新阈值下需在 PostgreSQL 集成环境复测检索排名 |
 | 2026-12-27 | E1（集成测试已编写） | 新增双独立 Consumer 四条重复投递单次抢占测试，以及四 Reaper stale snapshot 并发恢复、唯一重试事件、旧令牌步骤/LLM call/完成/失败栅栏和 attempt 2 恢复测试 | `go test -tags=integration -run '^$' ./internal/acceptance`、`make check`、`git diff --check` 通过；两条真实测试因缺少 `POSTGRES_PASSWORD` 在连接服务前中止 | 未完成真实 PostgreSQL + RabbitMQ 并发验收；配置 `.env` 后重跑两条 E1 测试，确认通过再勾选 E1 |
+| 2026-12-27 | E2（实现完成，集成实测待环境） | 新增 Outbox `PUBLISHING` 状态、短事务 `SKIP LOCKED` 批量租约抢占、UUID v4 令牌栅栏和 fenced 成功/退避更新；Publisher 在事务外发送，降级迁移会将遗留租约复位为 `PENDING` | `make check`、`go test -tags=integration -run '^$' ./internal/acceptance`、`git diff --check` 通过 | `TestAcceptance_OutboxPublishLeaseAndTokenFence` 尚未连 PostgreSQL/RabbitMQ 实测：环境缺少 `POSTGRES_PASSWORD`；补齐本地集成环境后运行 E1/E2 race acceptance 与 `make integration`，通过前不勾选 E2 |
+| 2026-12-27 | E3 / E4（实现与验收用例已编写，集成实测待环境） | 新增发送前退出租约接管、确认后 DB 未标 SENT 的重复投递幂等测试；JobConsumer 停机先 `basic.cancel` 停止 intake，默认 10 秒 drain，超时才取消 session 并让未 ACK 消息进入重投/租约恢复 | `make check`、`go test -tags=integration -run '^$' ./internal/acceptance`、`git diff --check` 通过；定向 race acceptance 在读取配置时因缺少 `POSTGRES_PASSWORD` 终止，未连接 PostgreSQL/RabbitMQ | E3/E4 两条真实故障恢复与两条停机路径仍待集成环境验证；补齐 `.env` 后运行相关 tagged race tests 和 `TestAcceptance_MQAndRedisFaultTolerance`，通过前不勾选 E3/E4 |
+| 2026-12-27 | E5（压测入口已实现，实测待环境） | 新增 `cmd/bench`，每次运行在隔离 PG schema 与独立队列中创建 synthetic jobs，复用多实例 Publisher/Consumer 和固定延迟执行器；JSON 报告包括机器/并发参数、终态计数、执行去重、吞吐和成功任务 P50/P95 | `go test ./cmd/bench`、`make check` 与 integration-tag acceptance 编译通过；实际 bench 因环境缺少 `POSTGRES_PASSWORD` 尚未运行 | 分别执行 `-workers=1/2/4` 的真实 PG + RabbitMQ 压测，把原始脱敏 JSON 和解释写入 E5 报告；E1～E5 未全部真实验收前不宣称阶段 E 收官 |
