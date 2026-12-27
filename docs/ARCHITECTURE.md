@@ -43,14 +43,14 @@ sequenceDiagram
     API->>PG: READ COMMITTED 事务: 锁工单 -> 插 job -> 插 outbox -> OPEN转IN_PROGRESS
     API-->>U: 202 Accepted (HTTP 请求至此结束)
 
-    PUB->>PG: 每 2s 扫 PENDING 且 available_at <= NOW() (最多 50 条)
-    PUB->>MQ: mandatory + persistent + Publisher Confirm (单 in-flight)
-    PUB->>PG: 确认后 MarkSent (status=1)
+    PUB->>PG: 每 2s SKIP LOCKED 认领 PENDING/过期租约 -> PUBLISHING (token, lease)
+    PUB->>MQ: 事务外 mandatory + persistent + Publisher Confirm
+    PUB->>PG: 确认后按 token 栅栏 MarkSentFenced (status=1)
 
     MQ-->>CON: Manual Ack 投递 {"job_id", "expected_attempt"}
     CON->>PG: ClaimJob (status=0 AND attempt=expected -> RUNNING, token, 60s租约)
-    CON->>CON: Agent Loop (总超时 45s, 最多 7 次 LLM / 6 次 Tool)
-    CON->>PG: 每步工具调用 InsertStepFenced (锁任务行验 token+租约 -> 写 job_steps)
+    CON->>CON: Agent Loop (总超时 45s, 最多 10 次 LLM / 10 次 Tool)
+    CON->>PG: 每步经租约栅栏写 job_steps / job_llm_calls (共享 event_seq)
     CON->>PG: CompleteJob (验 status=1 + token + lease>NOW -> SUCCEEDED)
     CON->>RD: 仅 RowsAffected=1 时 best-effort 写报告缓存 (TTL 1h)
     CON->>MQ: Ack
@@ -96,7 +96,7 @@ stateDiagram-v2
 1. **为什么不用“先 SELECT 再 INSERT”做幂等？**
    并发下两个相同 `Idempotency-Key` 会同时查到不存在并冲突。改用 `ON CONFLICT (user_id, idempotency_key) DO NOTHING RETURNING id` 由数据库唯一索引仲裁；且**必须先抢插再检查工单是否 `RESOLVED`**，这样工单关闭后，原请求的幂等重放依然能成功返回已有任务。
 2. **为什么引入 Transactional Outbox 而不是提交接口直接发 RabbitMQ？**
-   跨 DB 和 MQ 没有分布式事务。把 `diagnosis_jobs` 和 `outbox_events` 写进同一个 PG 事务，提交后由单实例 `OutboxPublisher` 在事务外发 MQ，收到 Confirm 才标 `SENT`。MQ 宕机时事件留在 PG 持续指数退避（上限 60s，不标 DEAD），恢复后自动补发。
+   跨 DB 和 MQ 没有分布式事务。把 `diagnosis_jobs` 和 `outbox_events` 写进同一个 PG 事务，提交后由 `OutboxPublisher`（支持多实例并发）通过短事务 `FOR UPDATE SKIP LOCKED` 认领到 `PUBLISHING(2)` 并签发 `publish_token + lease_until`，在事务外发 MQ，收到 Confirm 后按令牌栅栏标 `SENT(1)`。MQ 宕机时事件留在 PG 持续指数退避（上限 60s，不标 DEAD），恢复后自动补发；若 Publisher 确认后崩溃未标 `SENT`，租约到期重发也由消费端 `ClaimJob` 幂等兜底。
 3. **为什么消息里要同时带 `job_id` 和 `expected_attempt`？**
    区分三个容易混淆的字段：
    - `attempt`：数据库里该任务已经开始执行过几次；
@@ -108,11 +108,11 @@ stateDiagram-v2
 5. **为什么 Redis 故障时“查报告/普通接口”降级放行，而 `POST /diagnose` 返回 `503`？**
    读操作和普通工单 CRUD 成本低，Redis 挂了回源 PG / 切单机有界 `MemoryLimiter(10_000)` 以**保可用**；`POST /diagnose` 会触发高成本大模型调用，Redis 挂了失去全局配额保护，必须 **fail-closed 返回 `503` 保成本**。且查报告永远先经 PG `GetStatusByID` 验归属，绝不让缓存绕过越权防护。
 6. **Agent 报告校验与人工确认的能力边界是什么？**
-   需要区分三件独立的事：
-   - **结构校验（`parseDiagnosisReport`）**：校验 JSON 合法性、拒绝未知字段与尾部垃圾、校验字段类型与必填项、`evidence[].step_no` 位于 `1..executedSteps` 范围内；可拦截格式损坏和编造不存在的步骤号，但**无法判断模型对工具结果的语义解释是否正确**。
-   - **`needs_human_confirmation` 字段**：Go 仅按 `bool` 类型解码（省略时为零值 `false`），当前后端校验并未强制其必须为 `true`。
+   需要区分四件独立的事：
+   - **结构与事实校验（`parseDiagnosisReport` + `FactIndex`）**：校验 JSON 合法性、拒绝未知字段与尾部垃圾、校验字段类型与必填项、`evidence[].step_no` 必须指向成功执行的步骤且 `fact_id` 经 `(job_id, attempt_no, step_no, fact_id)` 四元组回填原值，禁止编造/跨步/失败步骤证据；v0.2 协议还校验 `diagnosis_status`（`SUPPORTED`/`SUSPECTED`/`INCONCLUSIVE`/`NO_ANOMALY`）与观测证据的匹配关系，但**无法替代人工复核业务处置决策**。
+   - **`needs_human_confirmation` 字段**：解码层使用 `*bool` 强制要求模型显式返回布尔值（缺省或 `null` 均拒收），显式保留 `true`/`false`。
    - **工单业务分离**：诊断任务 `SUCCEEDED` 不会自动关闭工单，最终仍需用户人工核实后通过 `PATCH /api/v1/tickets/:id` 置为 `RESOLVED`。
-   - **重试预算上限**：`MaxLLMCalls=7` / `MaxToolCalls=6` 是**单次 attempt** 的计数预算；若触发可重试错误最多执行 3 次 attempt，理论计数上限为 21 次 LLM / 18 次 Tool（实际受超时与错误路径约束）。
+   - **重试预算上限**：`MaxLLMCalls=10` / `MaxToolCalls=10` 是**单次 attempt** 的计数预算（满工具预算时以 `Tools: nil` 收敛一次）；若触发可重试错误最多执行 3 次 attempt，实际还受单轮 `45s` 执行超时与错误路径约束。
 
 ---
 
@@ -122,13 +122,15 @@ stateDiagram-v2
 |---|---|---|
 | API Key 哈希鉴权 | `internal/middleware/auth.go` | `go test -v ./internal/middleware -run TestAuth` |
 | 限流与分级降级 | `internal/middleware/ratelimit.go`, `internal/cache/redis.go` | `go test -v ./internal/middleware ./internal/cache` |
-| 幂等 + Outbox 事务 | `internal/service/job.go`, `internal/repo/job.go` | `TestAcceptance_IdempotencyAndConflict` |
-| MQ Confirm / Outbox 重连 | `internal/mq/rabbitmq.go`, `internal/service/outbox_publisher.go` | `TestAcceptance_MQAndRedisFaultTolerance` |
-| 原子抢占 / 重试 / 缓存回写 | `internal/service/job_consumer.go`, `internal/repo/job.go` | `TestAcceptance_MQDuplicateAndStaleDelivery`, `TestAcceptance_LLMTimeoutAutoRetry` |
-| 租约恢复与防僵尸写入 | `internal/service/lease_reaper.go`, `internal/repo/job_step.go` | `TestAcceptance_WorkerCrashLeaseRecovery` |
-| 3 个只读白名单工具 | `internal/agent/tools.go` | `go test -v ./internal/agent -run 'TestGetTicket\|TestRegistry\|TestQueryService\|TestGetRunbook'` |
-| LLM 协议与错误分级 | `internal/agent/llm.go`, `internal/agent/openai.go` | `go test -v ./internal/agent -run 'TestScripted\|TestOpenAI'` |
-| Agent Loop 与报告校验 | `internal/agent/loop.go` | `go test -v ./internal/agent -run TestLoopRun` |
+| 幂等 + Outbox 事务与多实例并发 | `internal/service/job.go`, `internal/repo/job.go`, `internal/repo/outbox.go` | `TestAcceptance_IdempotencyAndConflict`, `TestAcceptance_OutboxPublishLeaseAndTokenFence` |
+| MQ Confirm / Outbox 故障恢复 | `internal/mq/rabbitmq.go`, `internal/service/outbox_publisher.go` | `TestAcceptance_MQAndRedisFaultTolerance`, `TestAcceptance_OutboxCrashRecoveryAndDuplicateDelivery` |
+| 原子抢占 / 优雅停机 / 缓存回写 | `internal/service/job_consumer.go`, `internal/repo/job.go` | `TestAcceptance_MultiConsumerSingleClaimPerAttempt`, `TestAcceptance_JobConsumerGracefulShutdown*` |
+| 租约恢复与防僵尸写入 | `internal/service/lease_reaper.go`, `internal/repo/job_step.go`, `internal/repo/job_llm_call.go` | `TestAcceptance_WorkerCrashLeaseRecovery`, `TestAcceptance_MultiReaperSingleRecoveryAndStaleTokenFence` |
+| 6 个只读工具与 `TaskScope` 授权 | `internal/agent/tools.go`, `internal/agent/tools_v2.go`, `internal/scenario/scope.go` | `go test -v ./internal/agent ./internal/scenario` |
+| 知识库分块、版本回滚与授权检索 | `internal/knowledge/chunker.go`, `internal/repo/knowledge.go`, `internal/agent/knowledge_tool.go` | `TestSearchKnowledgeToolUsesRepositoryAuthorizationAndVersionFilters` |
+| LLM 协议、上下文预算与事实索引 | `internal/agent/openai.go`, `internal/agent/context_budget.go`, `internal/agent/facts.go` | `go test -v ./internal/agent -run 'TestOpenAI\|TestTrimMessages\|TestFact'` |
+| Agent Loop 与 v0.2 报告校验 | `internal/agent/loop.go` | `go test -v ./internal/agent -run TestLoopRun` |
+| 离线评测与多实例压测 | `internal/eval/scorer.go`, `cmd/eval/main.go`, `cmd/bench/main.go` | `go test -v ./internal/eval ./cmd/bench` |
 | 跨用户 404 越权防护 | `internal/repo/ticket.go`, `internal/service/job.go` | `TestAcceptance_CrossUserAccessDenied` |
 
-运行全部 6 项端到端验收测试：`make acceptance`（基于本地 Docker Compose 的真实 PG、Redis、RabbitMQ 与 Mock LLM）。
+运行全套端到端集成验收测试：`make acceptance`（基于本地 Docker Compose 的真实 PG、Redis、RabbitMQ 与 Mock LLM，带 `-race`）。
