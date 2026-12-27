@@ -201,7 +201,7 @@ D2 集成检索实测（9 条查询；正例 8 条）：
 | E4 | 处理任务时请求退出，分别覆盖正常结束和超出退出时限 | 停止接新任务，已完成的正确确认，未完成的能由其他实例接手 |
 | E5 | 同一负载分别跑 1、2、4 个 Worker | 报告含成功数、失败数、仍在途数及延迟。能解释瓶颈，不能只列最佳吞吐 |
 
-- [ ] **E1 先测现有机制**。隔离单 Publisher，先验证多 Consumer 与多 Reaper 竞争。相同 job_id 和 expected_attempt 只有一次有效抢占，过期令牌不能写步骤、追踪或结果。并发回收只产生一次有效重试调度。
+- [ ] **E1 先测现有机制（集成验收已编写，实测待运行）**。隔离单 Publisher，先验证多 Consumer 与多 Reaper 竞争。相同 job_id 和 expected_attempt 只有一次有效抢占，过期令牌不能写步骤、追踪或结果。并发回收只产生一次有效重试调度。完成判定以真实 PostgreSQL + RabbitMQ 验收通过为准。
 - [ ] **E2 发布抢占**。先定义发布状态、令牌、租约、索引、过期回收及迁移回滚。短事务用 FOR UPDATE SKIP LOCKED 选取并持久化抢占，提交后再访问 MQ。按令牌条件确认或退避。保留 mandatory、basic.return、Confirm、Nack 和确认超时处理。锁释放后仍须能识别发布所有者。
 - [ ] **E3 故障注入**。覆盖抢占后退出、Broker 中断、确认丢失、确认成功但数据库更新失败、旧发布者迟到。验证事件可恢复，重复投递可容忍，不宣称模型或消息恰好执行一次。复跑 Redis 降级、Worker 崩溃和模型持续超时。
 - [ ] **E4 退出与容量**。停止新抢占和消费，限时等待在途任务，超时取消，靠未确认消息及租约恢复。记录实例数、prefetch、单实例并发及总体上限。根据积压和模型限流数据决定是否增加全局配额与背压。
@@ -254,3 +254,4 @@ D2 集成检索实测（9 条查询；正例 8 条）：
 | 2026-12-26 | C6 | 使用 `deepseek-chat` 在 15 例（10 `dev` + 5 `holdout`）完成 Fixed vs Agent 两轮对照实验；Round 2 调高 `defaultMaxTokens=2048` 并在 `systemPrompt` 补齐统一 `cause_code` 词表与并行节制提示，归档 [c6-eval-report.md](c6-eval-report.md) 与四份脱敏结果 JSON | `go test -race ./...`、`go vet ./...` 通过；Agent R2 根因准确率 `6/9 (66.7%)` vs Fixed `2/9 (22.2%)`，必要事实召回率 `23/27 (85.2%)` vs `4/27 (14.8%)`，证据有效率 `84/84 (100%)`，预算耗尽率 `0%`，保留 5 例失败/状态分歧复盘 | 阶段 C（v0.2）正式收官；下一步按岗位方向选择 D1（运维知识检索）或 E1（多实例与故障注入） |
 | 2026-12-27 | D3 / D4（进行中） | 记录有限关键词基线下暂缓 pgvector 的证据与待测同义表达；新增 `search_knowledge` 审计工具、授权前置、检索结果脱敏/限长、`knowledge_chunk` 事实和系统提示安全边界 | `go test ./internal/agent ./internal/repo ./internal/knowledge`、`make check`（全量测试、`-race`、`go vet`）、`git diff --check` 通过；PostgreSQL tagged 验收因缺少 `POSTGRES_PASSWORD` 未启动 | Worker 未装配工具：尚无可信用户知识 scope 来源；配置集成环境后重跑 `TestSearchKnowledgeToolUsesRepositoryAuthorizationAndVersionFilters`，并先确定 scope 授权来源再接入 Worker/跑真实模型对照 |
 | 2026-12-27 | D2 检索阈值收紧 | 将 `word_similarity` 候选阈值由 `0.15` 提至 `0.25`，避免较低阈值因英文停用词相似度造成误召回；同步规格和 EXPLAIN 验收 SQL | `make check`、integration-tag 包编译、`git diff --check` 通过 | 历史 Recall@3/MRR 为 `0.15` 下数据；新阈值下需在 PostgreSQL 集成环境复测检索排名 |
+| 2026-12-27 | E1（集成测试已编写） | 新增双独立 Consumer 四条重复投递单次抢占测试，以及四 Reaper stale snapshot 并发恢复、唯一重试事件、旧令牌步骤/LLM call/完成/失败栅栏和 attempt 2 恢复测试 | `go test -tags=integration -run '^$' ./internal/acceptance`、`make check`、`git diff --check` 通过；两条真实测试因缺少 `POSTGRES_PASSWORD` 在连接服务前中止 | 未完成真实 PostgreSQL + RabbitMQ 并发验收；配置 `.env` 后重跑两条 E1 测试，确认通过再勾选 E1 |
