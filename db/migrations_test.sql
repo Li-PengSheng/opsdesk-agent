@@ -1,7 +1,7 @@
 DO $$
 BEGIN
-    IF (SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()) <> 6 THEN
-        RAISE EXCEPTION 'expected six tables after both migrations';
+    IF (SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()) <> 8 THEN
+        RAISE EXCEPTION 'expected eight tables after all migrations';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns
@@ -15,5 +15,25 @@ BEGIN
           AND column_name = 'prompt_tokens' AND is_nullable = 'YES'
     ) THEN
         RAISE EXCEPTION 'job_llm_calls.prompt_tokens must be nullable';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index AS i
+        JOIN pg_class AS idx ON idx.oid = i.indexrelid
+        JOIN pg_class AS tbl ON tbl.oid = i.indrelid
+        WHERE tbl.relnamespace = current_schema()::regnamespace
+          AND tbl.relname = 'knowledge_documents'
+          AND idx.relname = 'uk_knowledge_doc_one_active'
+          AND i.indisunique
+          AND pg_get_expr(i.indpred, i.indrelid) LIKE '%active%'
+    ) THEN
+        RAISE EXCEPTION 'knowledge_documents must enforce one active version per doc_key';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'knowledge_chunks'
+          AND column_name = 'document_id'
+    ) THEN
+        RAISE EXCEPTION 'knowledge_chunks.document_id is missing';
     END IF;
 END $$;

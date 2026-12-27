@@ -452,6 +452,12 @@ v0.2 状态规则：`SUPPORTED` 至少引用一条当前观测事实；`SUSPECTE
 
 切分器按 Markdown `##` / `###` 标题生成章节 chunk，保留由父子标题组成的 `section_path`，并按文档顺序从 1 编号。空章节忽略；没有有效正文的文档拒绝。输入换行规范化为 LF 后计算 SHA-256 小写十六进制哈希：chunk 哈希针对规范化章节路径与正文，文档哈希针对规范化完整 Markdown（包含 frontmatter）。相同内容重复解析必须得到相同字段、位置和哈希。D1-1 只负责解析、验证与切分，不导入数据库、不实现检索或 Agent 接入。
 
+### 6.16 D1-2 知识文档持久化与版本管理
+
+迁移 `000003` 新增 `knowledge_documents` 与 `knowledge_chunks`。文档保存 doc_key/version、标题、服务、文档类型、访问范围、状态、来源、文档哈希和创建/更新时间；`version > 0`，同一 `(doc_key, version)` 唯一，status 仅 active/deprecated。`(service, access_scope, status)` 建普通过滤索引，并以 `UNIQUE (doc_key) WHERE status = 'active'` 的部分唯一索引在数据库层保证每个 doc_key 至多一个 active 版本。chunk 以 `document_id` 外键关联文档并 `ON DELETE CASCADE`，保存正数 chunk_index、section_path、正文、哈希与创建时间；同一文档内 chunk_index 唯一。down 迁移先删 chunks 表、再删 documents 表；迁移验收按序应用第三次迁移并按逆序回滚，确认总表数为 8。
+
+导入、激活、弃用都在单个短事务内执行。同一 doc_key 的导入/版本切换使用事务级 advisory lock 串行化，部分唯一索引仍是最终一致性仲裁。导入相同 doc_key/version 且 document content_hash 相同返回 unchanged，不重复写 chunks；相同版本哈希不一致返回 `ErrKnowledgeVersionConflict`，不覆盖既有版本。新 active 版本先将旧 active 降为 deprecated，再写入文档和全部 chunks；任一步失败整体回滚。`ActivateVersion` 将目标版本设为 active 并把其他版本降为 deprecated；目标不存在返回 `pgx.ErrNoRows`。`DeprecateVersion` 只将目标版本设为 deprecated，允许该 doc_key 暂时没有 active 版本。D1-2 同时提供目录/单文件导入及显式 `rollback <doc_key> <version>` 命令，不做关键词检索或 Agent 接入。
+
 ---
 
 ---

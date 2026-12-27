@@ -153,6 +153,7 @@ func newIsolatedAcceptanceEnv(t *testing.T, base *acceptanceEnv) *acceptanceEnv 
 	for _, migrationName := range []string{
 		"000001_init.up.sql",
 		"000002_job_llm_calls.up.sql",
+		"000003_knowledge_base.up.sql",
 	} {
 		migration, err := os.ReadFile("../../db/migrations/" + migrationName)
 		if err != nil {
