@@ -157,7 +157,7 @@ WHERE d.status = 'active'
   AND d.access_scope = ANY($2::text[])
   AND (COALESCE(cardinality($3::text[]), 0) = 0 OR d.service = ANY($3::text[]))
   AND (c.section_path ILIKE '%' || $1 || '%' OR c.content ILIKE '%' || $1 || '%'
-       OR word_similarity($1, c.section_path || ' ' || c.content) >= 0.15)
+       OR word_similarity($1, c.section_path || ' ' || c.content) >= 0.25)
 ORDER BY score DESC, d.version DESC, c.chunk_index ASC, d.doc_key ASC, c.id ASC
 LIMIT 10`
 	rows, err := pool.Query(ctx, explainSQL, query, scopes, services, preferredService)

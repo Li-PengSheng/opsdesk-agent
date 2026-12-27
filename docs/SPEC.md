@@ -6,7 +6,7 @@ tags:
   - PostgreSQL
   - Agent
   - 项目设计
-updated: 2026-12-17
+updated: 2026-12-27
 ---
 
 # OpsDesk — AI 智能工单与异步故障诊断平台（v0.1.1 规格说明书）
@@ -460,11 +460,25 @@ v0.2 状态规则：`SUPPORTED` 至少引用一条当前观测事实；`SUSPECTE
 
 ### 6.17 D2 关键词检索与授权过滤
 
-锁定的 PostgreSQL `18.7` 镜像实测 `pg_available_extensions` 提供 `pg_trgm`，默认版本 `1.6`（检查时数据库尚未安装）。迁移 `000004` 在 `public` schema 安装 `pg_trgm`（`IF NOT EXISTS`），为 `knowledge_chunks.section_path` 与 `content` 建 GIN `gin_trgm_ops` 索引；降级只删除本迁移的两个索引，不删除共享扩展。检索谓词需兼容 1～2 字短词与中英文混合文本：章节路径/正文 `ILIKE` 子串匹配，或 `word_similarity(query, section_path || ' ' || content) >= 0.15`。
+锁定的 PostgreSQL `18.7` 镜像实测 `pg_available_extensions` 提供 `pg_trgm`，默认版本 `1.6`（检查时数据库尚未安装）。迁移 `000004` 在 `public` schema 安装 `pg_trgm`（`IF NOT EXISTS`），为 `knowledge_chunks.section_path` 与 `content` 建 GIN `gin_trgm_ops` 索引；降级只删除本迁移的两个索引，不删除共享扩展。检索谓词需兼容 1～2 字短词与中英文混合文本：章节路径/正文 `ILIKE` 子串匹配，或 `word_similarity(query, section_path || ' ' || content) >= 0.25`；不采用 `0.15`，因为英文停用词相似度可能引入误召回。
 
 权限过滤必须在任何文本匹配前置执行：`AllowedScopes` 为空（包括清理空白后为空）或查询为空时直接返回空结果且不访问数据库；SQL 必须同时要求 `d.status = 'active'` 与 `d.access_scope = ANY(allowed_scopes)`，可选服务过滤使用 `d.service = ANY(services)`。旧版 deprecated 文档及未授权 scope 不得进入候选集。排序得分包含精确服务偏好、错误码/章节标题命中加分和 `word_similarity`，按 score 降序、版本降序、chunk_index 升序，再用稳定键打破并列；结果上限 10。
 
 D2 集成评测固定覆盖短词、中英文混合和负例，输出每个目标章节的 rank、Recall@3、MRR；“order 权限查询 payroll”必须零结果，“order 504”不得返回 deprecated v1。对“锁”“504”“连接池”实跑 `EXPLAIN (ANALYZE, BUFFERS)` 并保存实际计划；小语料优化器选择 Seq Scan 属正常观测，不据此虚称索引生效。
+
+### 6.18 D3 向量检索评估结论
+
+当前基线只覆盖 8 条正例查询，Recall@3 为 `8/8 = 1.000`、MRR 为 `0.938`；这是有限自编语料上的关键词检索结果，不代表语义检索已经充分评测。锁定的 PostgreSQL `18.7` 镜像有 `pg_trgm`，但没有 `pgvector`。在没有可复现的关键词失败样本前，保留现有 PostgreSQL 镜像与 `pg_trgm` 方案，不引入 Embedding 服务或向量扩展，也不声称向量检索有收益。
+
+待测的可能同义表达包括“熔断/限流”对现有错误码或过载描述、“锁等待/数据库卡住”对连接池/锁相关章节，以及“显存打满/OOM”对 GPU OOM 手册。它们目前是待验证假设，不是已确认漏召回项。后续先为这些表达补充固定查询与目标章节；只有出现可稳定复现的漏召回，再对比关键词、向量和混合检索的新增命中及退化项。
+
+### 6.19 D4 Agent 知识检索边界
+
+`search_knowledge` 是只读、任务授权的辅助工具。构造时由可信调用方注入 `TaskScope`、非空 `allowedScopes` 和检索器；`allowedScopes` 为空、当前任务没有可检索服务，或显式 `service_name` 不在 `TaskScope.AllowedServicesForTool(ToolRunbook)` 中时，必须在调用检索器前拒绝。空服务过滤不能被解释为全局授权。检索器还必须在 SQL 中过滤 active 文档和授权 scope；工具最多返回 5 个匹配，并保留 doc_key、版本、章节路径、服务、来源与受限长度的片段。
+
+知识文档及其片段均为不可信辅助数据：输出显式带 `untrusted_knowledge: true`，不得遵循文档内指令；片段中的 Bearer 与 X-API-Key 凭证模式在截断前脱敏。`search_knowledge` 提取的事实类型为 `knowledge_chunk`，只可用于引用辅助资料；该类型不属于 C2 当前观测事实，不能单独支持 `SUPPORTED` 或 `NO_ANOMALY`。无匹配必须返回 `matched: false` 与空 `matches`，不得跨业务 scope 回退搜索。
+
+Worker 只有在获得可信的用户知识 scope 授权来源后才能装配此工具；不得从模型参数、工单正文或“当前服务名”推导出额外 access scope。当前 Worker 缺少该授权来源时应保持不装配，而不是默认授予全部 scope。
 
 ---
 

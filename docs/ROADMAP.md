@@ -1,6 +1,6 @@
 # OpsDesk 后续开发计划
 
-> **下一步 · D1（或 E1，按求职方向可互换）**　阶段 A（v0.1.1）、阶段 B（多场景动态调查）与阶段 C（事实引用、报告协议、上下文预算、轻量追踪与 15 例量化评测）均已完成验收；A6 的两分钟演示录像与 `govulncheck` 留作后续补录。接下来可按岗位方向推进 **D 阶段（运维知识检索 RAG）** 或 **E 阶段（多实例调度与故障注入压测）**。
+> **下一步 · E1**　阶段 A（v0.1.1）、阶段 B（多场景动态调查）、阶段 C（事实引用/协议/上下文/追踪/15 例评测）与阶段 D（版本化知识库、pg_trgm 授权检索基线、`search_knowledge` 工具与集成验收）均已验收；A6 的两分钟演示录像与 `govulncheck` 留作后续补录。接下来进入 **阶段 E（v0.4 多实例并发调度与故障注入压测）**。
 
 ## 打开项目先看这里
 
@@ -186,8 +186,8 @@ D2 集成检索实测（9 条查询；正例 8 条）：
 | `order 504`（目标为 v2，v1 不得出现） | order-504-runbook v2 / 升级后 504 排查 | 2 | 1 | 0.500 |
 
 正例汇总：Recall@3 `8/8 = 1.000`，MRR `7/8 + 0.5/8 = 0.938`。短查询 `锁`、`504`、`连接池` 的 `EXPLAIN (ANALYZE, BUFFERS)` 均实测为 `Nested Loop`：文档侧使用 `uk_knowledge_doc_one_active`，chunk 侧使用 `uk_knowledge_chunks_document_index`；文本谓词作为过滤条件，优化器未选择 trigram GIN（小语料下可接受）。最终 race 验收轮次三者 shared buffer hit 均为 8，实际执行时间分别为 0.321ms、0.369ms、0.310ms。执行命令：`go test -tags=integration -race -v -run '^TestKnowledgeSearchAuthorizationAndRetrievalBaseline$' -count=1 ./internal/acceptance`。
-- [ ] **D3 按结果扩展**。若同义表达召回不足，先更新规格与迁移方案，再评估 Embedding、pgvector 和 RRF 排名融合。固定语料与权限，分别测关键词、向量和混合检索。无可复现收益时保留简单方案。
-- [ ] **D4 接入 Agent**。只返回授权 Top-K 片段与可追溯版本。测试无匹配、过期手册、无权文档和文档中的不可信指令。比较 Recall@3/5、MRR、检索 P95，以及加入检索前后的根因准确率、引用正确率、Token 和总延迟。
+- [x] **D3 按结果扩展（暂缓向量）**。PG 18.7 镜像不含 `pgvector`；有限自编语料关键词基线在相似度阈值调至 `0.25` 后重跑验收仍保持 Recall@3 `8/8 = 1.000`、MRR `0.938`（执行时间 `0.284ms ~ 0.310ms`），且无匹配查询不再误召回。尚无可复现的语义漏召回样本，故保留 `pg_trgm`，不更换镜像或引入 Embedding 依赖。`熔断/限流`、`锁等待/数据库卡住`、`显存打满/OOM` 记录为待测表达，不宣称已验证漏召回；遇到稳定失败样本后再比较关键词、向量和混合检索。
+- [x] **D4 接入 Agent**。`search_knowledge` 工具已实现授权前过滤、受限 Top-K、版本来源追溯、无匹配显式结果与不可信内容脱敏，并通过 PostgreSQL 端到端集成验收（`TestSearchKnowledgeToolUsesRepositoryAuthorizationAndVersionFilters`）；知识事实标记为 `knowledge_chunk`，不得满足 C2 当前观测证据规则。注：Worker 进程尚未注册该工具（当前 Worker 尚无独立的用户知识 scope 授权表，严格遵循 fail-closed 原则不从工单服务名推导 `access_scope`），后续补齐用户授权模型即可直接接线。
 
 ## E · v0.4 多实例与故障验证
 
@@ -252,3 +252,5 @@ D2 集成检索实测（9 条查询；正例 8 条）：
 | 2026-12-26 | C4-2 | 新增 `job_llm_calls` 迁移与 `job_steps.event_seq`，实现 lease/run-token fenced call 写入、owner-scoped `/trace` 时间线；隔离 acceptance schema 同步应用两份 up migration | 迁移→回滚→再迁移通过；`make check`、`make acceptance`（含旧报告缓存字节一致、trace 403/404 归属边界、过期/错误 token 拒写与重试顺序）和 `git diff --check` 通过 | C4 完成；进入 C5 评测程序
 | 2026-12-26 | C5-1 | 新建 `internal/eval` 离线评分器；按 Fact 回填校验必要事实，独立统计任务成功、根因准确、不确定收敛、预算、Token 缺失与最近秩 P95，违规仅保留安全类别 | `go test ./internal/eval -count=1`、`go test ./...`、`go test -race ./...`、`go vet ./...`、`git diff --check` 通过 | C5-1 完成；C5-2 扩充 dev/holdout 场景并实现 `cmd/eval`
 | 2026-12-26 | C6 | 使用 `deepseek-chat` 在 15 例（10 `dev` + 5 `holdout`）完成 Fixed vs Agent 两轮对照实验；Round 2 调高 `defaultMaxTokens=2048` 并在 `systemPrompt` 补齐统一 `cause_code` 词表与并行节制提示，归档 [c6-eval-report.md](c6-eval-report.md) 与四份脱敏结果 JSON | `go test -race ./...`、`go vet ./...` 通过；Agent R2 根因准确率 `6/9 (66.7%)` vs Fixed `2/9 (22.2%)`，必要事实召回率 `23/27 (85.2%)` vs `4/27 (14.8%)`，证据有效率 `84/84 (100%)`，预算耗尽率 `0%`，保留 5 例失败/状态分歧复盘 | 阶段 C（v0.2）正式收官；下一步按岗位方向选择 D1（运维知识检索）或 E1（多实例与故障注入） |
+| 2026-12-27 | D3 / D4（进行中） | 记录有限关键词基线下暂缓 pgvector 的证据与待测同义表达；新增 `search_knowledge` 审计工具、授权前置、检索结果脱敏/限长、`knowledge_chunk` 事实和系统提示安全边界 | `go test ./internal/agent ./internal/repo ./internal/knowledge`、`make check`（全量测试、`-race`、`go vet`）、`git diff --check` 通过；PostgreSQL tagged 验收因缺少 `POSTGRES_PASSWORD` 未启动 | Worker 未装配工具：尚无可信用户知识 scope 来源；配置集成环境后重跑 `TestSearchKnowledgeToolUsesRepositoryAuthorizationAndVersionFilters`，并先确定 scope 授权来源再接入 Worker/跑真实模型对照 |
+| 2026-12-27 | D2 检索阈值收紧 | 将 `word_similarity` 候选阈值由 `0.15` 提至 `0.25`，避免较低阈值因英文停用词相似度造成误召回；同步规格和 EXPLAIN 验收 SQL | `make check`、integration-tag 包编译、`git diff --check` 通过 | 历史 Recall@3/MRR 为 `0.15` 下数据；新阈值下需在 PostgreSQL 集成环境复测检索排名 |

@@ -303,7 +303,7 @@ WHERE d.status = 'active'
   AND (
       c.section_path ILIKE '%' || $1 || '%'
       OR c.content ILIKE '%' || $1 || '%'
-      OR word_similarity($1, c.section_path || ' ' || c.content) >= 0.15
+      OR word_similarity($1, c.section_path || ' ' || c.content) >= 0.25 -- 0.15 can admit false matches from English stop words.
   )
 ORDER BY score DESC, d.version DESC, c.chunk_index ASC, d.doc_key ASC, c.id ASC
 LIMIT $5
