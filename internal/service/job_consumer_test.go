@@ -1,13 +1,37 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"opsdesk-agent/internal/agent"
+	"opsdesk-agent/internal/repo"
 )
+
+func TestJobConsumerDrainTimeoutConfiguration(t *testing.T) {
+	consumer := NewJobConsumer(nil, "", "", 1, func(context.Context, repo.ClaimedJob) ([]byte, error) {
+		return nil, nil
+	})
+	if consumer.drainTimeout != 10*time.Second {
+		t.Fatalf("default drain timeout = %s, want 10s", consumer.drainTimeout)
+	}
+	if err := consumer.SetDrainTimeout(0); err == nil {
+		t.Fatal("SetDrainTimeout(0) unexpectedly succeeded")
+	}
+	if consumer.drainTimeout != 10*time.Second {
+		t.Fatalf("invalid timeout changed configured value to %s", consumer.drainTimeout)
+	}
+	if err := consumer.SetDrainTimeout(3 * time.Second); err != nil {
+		t.Fatalf("SetDrainTimeout(3s): %v", err)
+	}
+	if consumer.drainTimeout != 3*time.Second {
+		t.Fatalf("configured drain timeout = %s, want 3s", consumer.drainTimeout)
+	}
+}
 
 func TestSafeExecutionErrorMessageHidesExternalDetails(t *testing.T) {
 	const marker = "SYNTH_START_9F2A-secret-SYNTH_END_7C4E"

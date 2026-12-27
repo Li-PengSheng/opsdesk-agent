@@ -143,9 +143,9 @@ func (p *Publisher) Close() error {
 	return p.ch.Close()
 }
 
-// Consume configures a finite prefetch and disables auto-ack. The worker must ACK/NACK each
-// delivery only after its database ownership/result handling has completed.
-func Consume(ch *amqp091.Channel, queueName string, prefetch int) (<-chan amqp091.Delivery, error) {
+// Consume configures a finite prefetch and disables auto-ack. An optional consumerTag lets the
+// caller stop intake with Channel.Cancel while leaving in-flight deliveries unacknowledged.
+func Consume(ch *amqp091.Channel, queueName string, prefetch int, consumerTags ...string) (<-chan amqp091.Delivery, error) {
 	if prefetch <= 0 {
 		return nil, errors.New("prefetch must be positive")
 	}
@@ -156,7 +156,11 @@ func Consume(ch *amqp091.Channel, queueName string, prefetch int) (<-chan amqp09
 	if err := ch.Qos(prefetch, 0, false); err != nil {
 		return nil, err
 	}
-	msgs, err := ch.Consume(queueName, "", false, false, false, false, nil)
+	consumerTag := ""
+	if len(consumerTags) > 0 {
+		consumerTag = consumerTags[0]
+	}
+	msgs, err := ch.Consume(queueName, consumerTag, false, false, false, false, nil)
 	if err != nil {
 		return nil, err
 	}

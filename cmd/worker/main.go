@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"opsdesk-agent/internal/agent"
 	"opsdesk-agent/internal/cache"
@@ -122,6 +123,9 @@ func run() error {
 		agentExecutor,
 		reportCache,
 	)
+	if err := jobConsumer.SetDrainTimeout(10 * time.Second); err != nil {
+		return err
+	}
 	leaseReaper := service.NewLeaseReaper(jobRepo)
 
 	runCtx, cancel := context.WithCancel(ctx)

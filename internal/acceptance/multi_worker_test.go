@@ -13,6 +13,8 @@ import (
 
 	"opsdesk-agent/internal/repo"
 	"opsdesk-agent/internal/service"
+
+	"github.com/rabbitmq/amqp091-go"
 )
 
 // TestAcceptance_MultiConsumerSingleClaimPerAttempt prevents duplicate broker deliveries
@@ -360,4 +362,399 @@ func TestAcceptance_OutboxPublishLeaseAndTokenFence(t *testing.T) {
 	if status != repo.OutboxStatusSent || currentToken != nil || leaseUntil != nil || sentAt == nil {
 		t.Fatalf("final outbox state = status:%d token:%v lease:%v sent_at:%v", status, currentToken, leaseUntil, sentAt)
 	}
+}
+
+// TestAcceptance_OutboxCrashRecoveryAndDuplicateDelivery covers process loss before publish and
+// the confirm-before-database-write window; duplicate delivery must not execute or overwrite twice.
+func TestAcceptance_OutboxCrashRecoveryAndDuplicateDelivery(t *testing.T) {
+	t.Run("lease takeover after publisher exits before sending", func(t *testing.T) {
+		base := newAcceptanceEnv(t)
+		env := newIsolatedAcceptanceEnv(t, base)
+		userID := env.createUser(t, newSuffix(t))
+		ticket := env.createTicket(t, userID, "outbox-crash-before-send")
+		jobID := env.createPendingJob(t, userID, ticket, "outbox-crash-before-send-"+newSuffix(t))
+		eventID := insertOutboxEventForAttempt(t, env, jobID, 0)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+
+		outbox := repo.NewOutboxRepo(env.pool)
+		staleToken := "00000000-0000-4000-8000-000000000071"
+		claimed, err := outbox.ClaimPendingBatch(ctx, staleToken, time.Minute, 50)
+		if err != nil || len(claimed) != 1 || claimed[0].ID != eventID {
+			t.Fatalf("publisher A claim = %+v, err %v; want its one event", claimed, err)
+		}
+		// Simulate A exiting after the lease transaction commits but before any broker I/O.
+		if _, err := env.pool.Exec(ctx, `UPDATE outbox_events SET lease_until = NOW() - INTERVAL '1 second' WHERE id = $1`, eventID); err != nil {
+			t.Fatalf("expire abandoned publisher lease: %v", err)
+		}
+
+		_, publisherCh, queue := env.openQueue(t)
+		var execCalls atomic.Int32
+		consumer := service.NewJobConsumer(env.job, env.cfg.RabbitMQURL(), queue, 1, func(context.Context, repo.ClaimedJob) ([]byte, error) {
+			execCalls.Add(1)
+			return []byte(`{"summary":"recovered","suspected_root_cause":"fixture","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`), nil
+		})
+		if err := consumer.SetDrainTimeout(2 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		stopConsumer := startRun(t, consumer.Run)
+		waitForConsumer(t, publisherCh, queue)
+
+		publisherB := service.NewOutboxPublisher(outbox, base.cfg.RabbitMQURL(), queue)
+		if err := publisherB.PublishOnce(ctx); err != nil {
+			t.Fatalf("publisher B publish after lease expiry: %v", err)
+		}
+		waitFor(t, 10*time.Second, func() bool {
+			var status int16
+			return env.pool.QueryRow(ctx, `SELECT status FROM diagnosis_jobs WHERE id = $1`, jobID).Scan(&status) == nil && status == repo.JobStatusSucceeded
+		}, "job recovered from publisher takeover")
+		stopConsumer()
+
+		if updated, err := outbox.MarkSentFenced(ctx, eventID, staleToken); err != nil || updated {
+			t.Fatalf("late publisher A MarkSentFenced = %t, err %v; want false,nil", updated, err)
+		}
+		if attempts, updated, err := outbox.ScheduleRetryFenced(ctx, eventID, staleToken, time.Second, "late failure"); err != nil || updated || attempts != 0 {
+			t.Fatalf("late publisher A ScheduleRetryFenced = %d,%t,%v; want 0,false,nil", attempts, updated, err)
+		}
+		var outboxStatus, jobStatus int16
+		var attempt int32
+		if err := env.pool.QueryRow(ctx, `SELECT status FROM outbox_events WHERE id = $1`, eventID).Scan(&outboxStatus); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.pool.QueryRow(ctx, `SELECT status, attempt FROM diagnosis_jobs WHERE id = $1`, jobID).Scan(&jobStatus, &attempt); err != nil {
+			t.Fatal(err)
+		}
+		queueState, err := publisherCh.QueueInspect(queue)
+		if err != nil {
+			t.Fatalf("inspect recovered queue: %v", err)
+		}
+		if outboxStatus != repo.OutboxStatusSent || jobStatus != repo.JobStatusSucceeded || attempt != 1 || execCalls.Load() != 1 || queueState.Messages != 0 {
+			t.Fatalf("recovery state outbox:%d job:%d attempt:%d exec:%d queued:%d; want SENT/SUCCEEDED/1/1/0", outboxStatus, jobStatus, attempt, execCalls.Load(), queueState.Messages)
+		}
+	})
+
+	t.Run("confirmed duplicate is idempotent after lost SENT write", func(t *testing.T) {
+		base := newAcceptanceEnv(t)
+		env := newIsolatedAcceptanceEnv(t, base)
+		userID := env.createUser(t, newSuffix(t))
+		ticket := env.createTicket(t, userID, "outbox-confirm-before-write")
+		jobID := env.createPendingJob(t, userID, ticket, "outbox-confirm-before-write-"+newSuffix(t))
+		sentinelJobID := env.createPendingJob(t, userID, ticket, "outbox-duplicate-ack-sentinel-"+newSuffix(t))
+		eventID := insertOutboxEventForAttempt(t, env, jobID, 0)
+		_, publisherCh, queue := env.openQueue(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := publisherCh.Confirm(false); err != nil {
+			t.Fatalf("enable publisher confirms: %v", err)
+		}
+		confirms := publisherCh.NotifyPublish(make(chan amqp091.Confirmation, 4))
+
+		outbox := repo.NewOutboxRepo(env.pool)
+		staleToken := "00000000-0000-4000-8000-000000000072"
+		claimed, err := outbox.ClaimPendingBatch(ctx, staleToken, time.Minute, 50)
+		if err != nil || len(claimed) != 1 || claimed[0].ID != eventID {
+			t.Fatalf("publisher A claim = %+v, err %v; want its one event", claimed, err)
+		}
+		var execCalls atomic.Int32
+		const finalResult = `{"summary":"first completion","suspected_root_cause":"fixture","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`
+		consumer := service.NewJobConsumer(env.job, env.cfg.RabbitMQURL(), queue, 1, func(_ context.Context, claimed repo.ClaimedJob) ([]byte, error) {
+			if claimed.ID == jobID {
+				execCalls.Add(1)
+			}
+			return []byte(finalResult), nil
+		})
+		if err := consumer.SetDrainTimeout(2 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		stopConsumer := startRun(t, consumer.Run)
+		waitForConsumer(t, publisherCh, queue)
+
+		// RabbitMQ confirms A's publish, but A crashes before persisting MarkSentFenced.
+		publishConfirmedMessage(t, ctx, publisherCh, confirms, queue, claimed[0].Payload)
+		waitFor(t, 10*time.Second, func() bool {
+			var status int16
+			return env.pool.QueryRow(ctx, `SELECT status FROM diagnosis_jobs WHERE id = $1`, jobID).Scan(&status) == nil && status == repo.JobStatusSucceeded
+		}, "first confirmed delivery to complete the job")
+		if _, err := env.pool.Exec(ctx, `UPDATE outbox_events SET lease_until = NOW() - INTERVAL '1 second' WHERE id = $1`, eventID); err != nil {
+			t.Fatalf("expire unmarked confirmed event: %v", err)
+		}
+
+		publisherB := service.NewOutboxPublisher(outbox, base.cfg.RabbitMQURL(), queue)
+		if err := publisherB.PublishOnce(ctx); err != nil {
+			t.Fatalf("publisher B republish after lease expiry: %v", err)
+		}
+		// A later sentinel can complete only after the duplicate has been consumed and ACKed
+		// (prefetch=1 and FIFO delivery keep the sentinel behind that duplicate).
+		sentinelMessage, err := json.Marshal(struct {
+			JobID           int64 `json:"job_id"`
+			ExpectedAttempt int32 `json:"expected_attempt"`
+		}{JobID: sentinelJobID, ExpectedAttempt: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		publishConfirmedMessage(t, ctx, publisherCh, confirms, queue, sentinelMessage)
+		waitFor(t, 10*time.Second, func() bool {
+			var status int16
+			return env.pool.QueryRow(ctx, `SELECT status FROM diagnosis_jobs WHERE id = $1`, sentinelJobID).Scan(&status) == nil && status == repo.JobStatusSucceeded
+		}, "sentinel job after duplicate ACK")
+		stopConsumer()
+
+		var storedResult []byte
+		var status, outboxStatus int16
+		var attempt int32
+		if err := env.pool.QueryRow(ctx, `SELECT result, status, attempt FROM diagnosis_jobs WHERE id = $1`, jobID).Scan(&storedResult, &status, &attempt); err != nil {
+			t.Fatal(err)
+		}
+		var storedReport struct {
+			Summary string `json:"summary"`
+		}
+		if err := json.Unmarshal(storedResult, &storedReport); err != nil {
+			t.Fatalf("decode stored job result: %v", err)
+		}
+		if err := env.pool.QueryRow(ctx, `SELECT status FROM outbox_events WHERE id = $1`, eventID).Scan(&outboxStatus); err != nil {
+			t.Fatal(err)
+		}
+		queueState, err := publisherCh.QueueInspect(queue)
+		if err != nil {
+			t.Fatalf("inspect duplicate queue after consumer close: %v", err)
+		}
+		if storedReport.Summary != "first completion" || status != repo.JobStatusSucceeded || attempt != 1 || outboxStatus != repo.OutboxStatusSent || execCalls.Load() != 1 || queueState.Messages != 0 {
+			t.Fatalf("duplicate recovery result=%s job:%d attempt:%d outbox:%d exec:%d queued:%d", storedResult, status, attempt, outboxStatus, execCalls.Load(), queueState.Messages)
+		}
+		if updated, err := outbox.MarkSentFenced(ctx, eventID, staleToken); err != nil || updated {
+			t.Fatalf("late publisher A MarkSentFenced = %t, err %v; want false,nil", updated, err)
+		}
+		if attempts, updated, err := outbox.ScheduleRetryFenced(ctx, eventID, staleToken, time.Second, "late failure"); err != nil || updated || attempts != 0 {
+			t.Fatalf("late publisher A ScheduleRetryFenced = %d,%t,%v; want 0,false,nil", attempts, updated, err)
+		}
+	})
+}
+
+// TestAcceptance_ConsumerGracefulDrain verifies graceful ACK before the deadline and unacked
+// delivery recovery through lease expiry and a subsequent attempt after the deadline.
+func TestAcceptance_ConsumerGracefulDrain(t *testing.T) {
+	t.Run("in-flight completion is acknowledged within grace", func(t *testing.T) {
+		base := newAcceptanceEnv(t)
+		env := newIsolatedAcceptanceEnv(t, base)
+		userID := env.createUser(t, newSuffix(t))
+		ticket := env.createTicket(t, userID, "consumer-drain-complete")
+		jobID := env.createPendingJob(t, userID, ticket, "consumer-drain-complete-"+newSuffix(t))
+		_, publisherCh, queue := env.openQueue(t)
+		ctx, cancelCtx := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancelCtx()
+		if err := publisherCh.Confirm(false); err != nil {
+			t.Fatalf("enable publisher confirms: %v", err)
+		}
+		confirms := publisherCh.NotifyPublish(make(chan amqp091.Confirmation, 2))
+		started := make(chan context.Context, 1)
+		releaseExec := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseExec) }) }
+		defer release()
+		consumer := service.NewJobConsumer(env.job, env.cfg.RabbitMQURL(), queue, 1, func(execCtx context.Context, _ repo.ClaimedJob) ([]byte, error) {
+			started <- execCtx
+			select {
+			case <-releaseExec:
+				return []byte(`{"summary":"drained","suspected_root_cause":"fixture","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`), nil
+			case <-execCtx.Done():
+				return nil, execCtx.Err()
+			}
+		})
+		if err := consumer.SetDrainTimeout(2 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		runCtx, cancelRun := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- consumer.Run(runCtx); close(done) }()
+		defer cancelRun()
+		waitForConsumer(t, publisherCh, queue)
+		message, _ := json.Marshal(struct {
+			JobID           int64 `json:"job_id"`
+			ExpectedAttempt int32 `json:"expected_attempt"`
+		}{JobID: jobID, ExpectedAttempt: 0})
+		publishConfirmedMessage(t, ctx, publisherCh, confirms, queue, message)
+		var execCtx context.Context
+		select {
+		case execCtx = <-started:
+		case <-ctx.Done():
+			t.Fatalf("executor did not start: %v", ctx.Err())
+		}
+
+		cancelRun()
+		select {
+		case <-execCtx.Done():
+			t.Fatal("in-flight execution was canceled immediately instead of being drained")
+		case <-time.After(100 * time.Millisecond):
+		}
+		release()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("consumer Run() = %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("consumer did not exit after graceful completion: %v", ctx.Err())
+		}
+		var status int16
+		if err := env.pool.QueryRow(ctx, `SELECT status FROM diagnosis_jobs WHERE id = $1`, jobID).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		state, err := publisherCh.QueueInspect(queue)
+		if err != nil || status != repo.JobStatusSucceeded || state.Messages != 0 {
+			t.Fatalf("drained job status=%d queue=%+v err=%v; want SUCCEEDED and empty", status, state, err)
+		}
+	})
+
+	t.Run("over-deadline work stays unacked and is recovered", func(t *testing.T) {
+		base := newAcceptanceEnv(t)
+		env := newIsolatedAcceptanceEnv(t, base)
+		userID := env.createUser(t, newSuffix(t))
+		ticket := env.createTicket(t, userID, "consumer-drain-timeout")
+		jobID := env.createPendingJob(t, userID, ticket, "consumer-drain-timeout-"+newSuffix(t))
+		_, publisherCh, queue := env.openQueue(t)
+		ctx, cancelCtx := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancelCtx()
+		if err := publisherCh.Confirm(false); err != nil {
+			t.Fatalf("enable publisher confirms: %v", err)
+		}
+		confirms := publisherCh.NotifyPublish(make(chan amqp091.Confirmation, 4))
+		firstStarted := make(chan struct{}, 1)
+		var execCalls atomic.Int32
+		firstConsumer := service.NewJobConsumer(env.job, env.cfg.RabbitMQURL(), queue, 1, func(execCtx context.Context, _ repo.ClaimedJob) ([]byte, error) {
+			execCalls.Add(1)
+			select {
+			case firstStarted <- struct{}{}:
+			default:
+			}
+			<-execCtx.Done()
+			return nil, execCtx.Err()
+		})
+		if err := firstConsumer.SetDrainTimeout(200 * time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		firstRunCtx, cancelFirstRun := context.WithCancel(context.Background())
+		firstDone := make(chan error, 1)
+		go func() { firstDone <- firstConsumer.Run(firstRunCtx); close(firstDone) }()
+		waitForConsumer(t, publisherCh, queue)
+		message, _ := json.Marshal(struct {
+			JobID           int64 `json:"job_id"`
+			ExpectedAttempt int32 `json:"expected_attempt"`
+		}{JobID: jobID, ExpectedAttempt: 0})
+		publishConfirmedMessage(t, ctx, publisherCh, confirms, queue, message)
+		select {
+		case <-firstStarted:
+		case <-ctx.Done():
+			t.Fatalf("first executor did not start: %v", ctx.Err())
+		}
+		cancelFirstRun()
+		select {
+		case err := <-firstDone:
+			if err != nil {
+				t.Fatalf("first consumer Run() = %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("first consumer did not stop after drain deadline: %v", ctx.Err())
+		}
+		waitFor(t, 5*time.Second, func() bool {
+			state, err := publisherCh.QueueInspect(queue)
+			return err == nil && state.Messages == 1
+		}, "unacknowledged delivery to be requeued when the first channel closes")
+
+		if _, err := env.pool.Exec(ctx, `UPDATE diagnosis_jobs SET lease_until = NOW() - INTERVAL '1 second' WHERE id = $1`, jobID); err != nil {
+			t.Fatalf("expire interrupted worker lease: %v", err)
+		}
+		expired, err := env.job.ListExpiredRunningJobs(ctx, 50)
+		if err != nil || len(expired) == 0 || expired[0].ID != jobID {
+			t.Fatalf("list expired interrupted job = %+v, err %v", expired, err)
+		}
+		if updated, err := env.job.ReapExpiredJob(ctx, expired[0], time.Second); err != nil || !updated {
+			t.Fatalf("reap interrupted job = %t, err %v; want recovered retry", updated, err)
+		}
+
+		secondConsumer := service.NewJobConsumer(env.job, env.cfg.RabbitMQURL(), queue, 1, func(_ context.Context, claimed repo.ClaimedJob) ([]byte, error) {
+			execCalls.Add(1)
+			if claimed.Attempt != 2 {
+				return nil, errors.New("recovered execution has unexpected attempt")
+			}
+			return []byte(`{"summary":"recovered after drain timeout","suspected_root_cause":"fixture","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`), nil
+		})
+		if err := secondConsumer.SetDrainTimeout(time.Second); err != nil {
+			t.Fatal(err)
+		}
+		secondRunCtx, cancelSecondRun := context.WithCancel(context.Background())
+		secondDone := make(chan error, 1)
+		go func() { secondDone <- secondConsumer.Run(secondRunCtx); close(secondDone) }()
+		defer cancelSecondRun()
+		waitForConsumer(t, publisherCh, queue)
+
+		if _, err := env.pool.Exec(ctx, `UPDATE outbox_events SET available_at = NOW() WHERE job_id = $1 AND (payload->>'expected_attempt')::int = 1`, jobID); err != nil {
+			t.Fatalf("make recovered retry event available: %v", err)
+		}
+		outbox := repo.NewOutboxRepo(env.pool)
+		publishToken := "00000000-0000-4000-8000-000000000073"
+		events, err := outbox.ClaimPendingBatch(ctx, publishToken, time.Minute, 50)
+		if err != nil {
+			t.Fatalf("claim recovered retry event: %v", err)
+		}
+		foundRetry := false
+		for _, event := range events {
+			if event.JobID != jobID {
+				continue
+			}
+			var payload struct {
+				ExpectedAttempt int32 `json:"expected_attempt"`
+			}
+			if err := json.Unmarshal(event.Payload, &payload); err != nil || payload.ExpectedAttempt != 1 {
+				t.Fatalf("recovered retry payload = %+v, err %v; want expected_attempt 1", payload, err)
+			}
+			publishConfirmedMessage(t, ctx, publisherCh, confirms, queue, event.Payload)
+			if updated, err := outbox.MarkSentFenced(ctx, event.ID, publishToken); err != nil || !updated {
+				t.Fatalf("mark recovered retry event sent = %t, err %v", updated, err)
+			}
+			foundRetry = true
+		}
+		if !foundRetry {
+			t.Fatal("reaper did not create a claimable retry event for the interrupted job")
+		}
+		waitFor(t, 10*time.Second, func() bool {
+			var status int16
+			var attempt int32
+			return env.pool.QueryRow(ctx, `SELECT status, attempt FROM diagnosis_jobs WHERE id = $1`, jobID).Scan(&status, &attempt) == nil &&
+				status == repo.JobStatusSucceeded && attempt == 2
+		}, "second consumer to finish recovered attempt")
+		cancelSecondRun()
+		select {
+		case err := <-secondDone:
+			if err != nil {
+				t.Fatalf("second consumer Run() = %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("second consumer did not stop: %v", ctx.Err())
+		}
+		if got := execCalls.Load(); got != 2 {
+			t.Fatalf("executor calls = %d, want interrupted first attempt and one recovered attempt", got)
+		}
+		state, err := publisherCh.QueueInspect(queue)
+		if err != nil || state.Messages != 0 {
+			t.Fatalf("recovered queue = %+v, err %v; want no ready messages", state, err)
+		}
+	})
+}
+
+func insertOutboxEventForAttempt(t *testing.T, env *acceptanceEnv, jobID int64, attempt int32) int64 {
+	t.Helper()
+	payload, err := json.Marshal(struct {
+		JobID           int64 `json:"job_id"`
+		ExpectedAttempt int32 `json:"expected_attempt"`
+	}{JobID: jobID, ExpectedAttempt: attempt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var eventID int64
+	if err := env.pool.QueryRow(context.Background(), `
+		INSERT INTO outbox_events (job_id, payload) VALUES ($1, $2) RETURNING id
+	`, jobID, json.RawMessage(payload)).Scan(&eventID); err != nil {
+		t.Fatalf("insert outbox event for attempt %d: %v", attempt, err)
+	}
+	return eventID
 }

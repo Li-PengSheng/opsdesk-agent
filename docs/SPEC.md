@@ -304,7 +304,7 @@ RETURNING id;
 
 MQ 网络 I/O 必须在数据库事务之外执行。每次扫描生成一个新的发布令牌，批内事件由该令牌持有者顺序发布；考虑一批最多 50 条、单次确认超时 5 秒，发布租约取 5 分钟，以覆盖批次串行处理窗口并留出余量。Publisher 使用 durable queue、persistent message、mandatory publish 以及 Publisher Confirm；必须处理不可路由 basic.return、Nack、连接断开与确认超时。确认成功后仅当 `id + status=PUBLISHING + publish_token + lease_until>NOW()` 同时匹配才置 SENT 并清空令牌/租约；发布失败也只能用同一栅栏条件退避回 PENDING、递增失败次数并清空令牌/租约。旧令牌写入必须返回未更新，不能覆盖新持有者。
 
-发布失败持续指数退避（上限 60 秒），超过 10 次记录告警日志，不能静默标 DEAD 使任务永久丢失。确认已成功但 SENT 写入失败或租约交接期间可能重复投递，语义仍是 at-least-once，消费者必须幂等；不得宣称 exactly-once。降级 `000005` 前须先停止所有 Publisher；down migration 会把遗留 PUBLISHING 事件复位为 PENDING 再移除租约列/索引并恢复旧状态约束，可能对已到达 Broker 的事件再次投递。
+发布失败持续指数退避（上限 60 秒），超过 10 次记录告警日志，不能静默标 DEAD 使任务永久丢失。确认已成功但 SENT 写入失败或租约交接期间可能重复投递，语义仍是 at-least-once，消费者必须幂等；不得宣称 exactly-once。Publisher 收到停机取消后不再开始批内下一条发布；已抢占但尚未发送的事件保留 PUBLISHING，待租约到期后由其他实例接管。降级 `000005` 前须先停止所有 Publisher；down migration 会把遗留 PUBLISHING 事件复位为 PENDING 再移除租约列/索引并恢复旧状态约束，可能对已到达 Broker 的事件再次投递。
 
 ### 5.3 Worker 原子抢占与防僵尸覆盖
 
@@ -330,6 +330,7 @@ WHERE id = $2 AND status = 1 AND run_token = $3 AND lease_until > NOW();
 - 可重试错误（网络、5xx、超时）且 attempt < max_attempts：同事务按相同状态、token、租约条件重置 PENDING，清空 token/lease，更新 updated_at；仅更新 1 行才插入 Outbox，payload.expected_attempt = 本次 attempt，available_at 延迟 5s / 30s。提交后 Ack。
 - 不可重试或达到上限：按相同条件更新 FAILED，清空 token/lease，记录脱敏错误及 updated_at，提交后 Ack。
 - 所有执行记录写入也要校验当前状态、token、租约（短事务锁定任务行，校验后插入），防止旧执行者污染审计。不得宣称模型调用 exactly-once；异常重试可能重复调用和计费。
+- Worker 收到 SIGINT/SIGTERM 后先用 AMQP `basic.cancel` 停止接收新投递，不立即取消在途执行；默认给予 10 秒 drain 宽限期，可由 Consumer 配置覆盖。期限内完成的任务正常写终态并 ACK。宽限期耗尽时取消执行 context 并关闭 channel，未完成投递保持未 ACK 由 Broker 重投；因任务可能仍处于 RUNNING，须由 lease reaper 按 run_token 栅栏恢复并调度下一轮，旧 expected_attempt 消息只能被识别为过期并 ACK。Broker/channel 故障仍立即取消 session，不走优雅 drain。
 
 ### 5.4 Lease Reaper
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"opsdesk-agent/internal/agent"
@@ -29,6 +30,7 @@ type JobConsumer struct {
 	reportCache     *cache.ReportCache
 	firstRetryDelay time.Duration
 	laterRetryDelay time.Duration
+	drainTimeout    time.Duration
 }
 
 var (
@@ -62,6 +64,7 @@ func NewJobConsumer(jobs *repo.JobRepo, mqURL, queueName string, concurrency int
 		reportCache:     reportCache,
 		firstRetryDelay: 5 * time.Second,
 		laterRetryDelay: 30 * time.Second,
+		drainTimeout:    10 * time.Second,
 	}
 }
 
@@ -75,8 +78,18 @@ func (c *JobConsumer) SetRetryDelays(first, later time.Duration) error {
 	return nil
 }
 
-// Run maintains one AMQP consumer session at a time. On shutdown or broker disconnect it
-// cancels and joins all workers before releasing the session's channel and connection.
+// SetDrainTimeout configures how long in-flight jobs may finish after shutdown begins.
+// It must be called before Run; expired work is canceled and left unacknowledged for recovery.
+func (c *JobConsumer) SetDrainTimeout(timeout time.Duration) error {
+	if timeout <= 0 {
+		return errors.New("drain timeout must be positive")
+	}
+	c.drainTimeout = timeout
+	return nil
+}
+
+// Run maintains one AMQP consumer session at a time. On process shutdown it stops intake and
+// drains in-flight jobs up to drainTimeout; broker loss still cancels workers immediately.
 func (c *JobConsumer) Run(ctx context.Context) error {
 	if c.exec == nil {
 		return errors.New("job executor is required")
@@ -114,7 +127,8 @@ func (c *JobConsumer) Run(ctx context.Context) error {
 
 		// Subscribe before Consume so a fast broker disconnect cannot be missed.
 		channelClosed := ch.NotifyClose(make(chan *amqp091.Error, 1))
-		deliveries, err := mq.Consume(ch, c.queueName, c.concurrency)
+		const consumerTag = "opsdesk-job-consumer"
+		deliveries, err := mq.Consume(ch, c.queueName, c.concurrency, consumerTag)
 		if err != nil {
 			_ = ch.Close()
 			_ = conn.Close()
@@ -128,22 +142,36 @@ func (c *JobConsumer) Run(ctx context.Context) error {
 			continue
 		}
 
-		sessionCtx, cancelSession := context.WithCancel(ctx)
+		// Keep job execution alive when the process context is canceled; Run handles shutdown by
+		// first stopping broker intake, then canceling this session only if the drain deadline expires.
+		sessionCtx, cancelSession := context.WithCancel(context.WithoutCancel(ctx))
 		var workers sync.WaitGroup
 		deliveriesClosed := make(chan struct{})
 		var deliveriesCloseOnce sync.Once
+		drainStarted := make(chan struct{})
+		var draining atomic.Bool
 
 		for i := 0; i < c.concurrency; i++ {
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
 				for {
+					if draining.Load() {
+						return
+					}
 					select {
 					case <-sessionCtx.Done():
+						return
+					case <-drainStarted:
 						return
 					case delivery, ok := <-deliveries:
 						if !ok {
 							deliveriesCloseOnce.Do(func() { close(deliveriesClosed) })
+							return
+						}
+						// A delivery already buffered when Cancel takes effect must remain unacked;
+						// closing the channel below returns it to the queue instead of starting new work.
+						if draining.Load() {
 							return
 						}
 						c.processDelivery(sessionCtx, delivery)
@@ -152,14 +180,42 @@ func (c *JobConsumer) Run(ctx context.Context) error {
 			}()
 		}
 
+		shutdownRequested := false
 		select {
 		case <-ctx.Done():
+			shutdownRequested = true
 		case <-channelClosed:
 		case <-deliveriesClosed:
 		}
+		if ctx.Err() != nil {
+			shutdownRequested = true
+		}
 
-		cancelSession()
-		workers.Wait()
+		workersDone := make(chan struct{})
+		go func() {
+			workers.Wait()
+			close(workersDone)
+		}()
+		if shutdownRequested {
+			// Cancel stops future broker deliveries without canceling the currently executing jobs.
+			draining.Store(true)
+			close(drainStarted)
+			if err := ch.Cancel(consumerTag, false); err != nil {
+				slog.Warn("stop job consumer intake failed during shutdown")
+			}
+			drainTimer := time.NewTimer(c.drainTimeout)
+			select {
+			case <-workersDone:
+				drainTimer.Stop()
+			case <-drainTimer.C:
+				cancelSession()
+				<-workersDone
+			}
+			cancelSession()
+		} else {
+			cancelSession()
+			<-workersDone
+		}
 		_ = ch.Close()
 		_ = conn.Close()
 

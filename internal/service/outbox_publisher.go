@@ -145,6 +145,10 @@ func (p *OutboxPublisher) PublishOnce(ctx context.Context) error {
 
 	var firstErr error
 	for _, event := range events {
+		// Shutdown stops the next send; any unprocessed claims become reclaimable after their lease.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := p.ensurePublisher(); err != nil {
 			p.resetMQ()
 			if ctx.Err() != nil {
