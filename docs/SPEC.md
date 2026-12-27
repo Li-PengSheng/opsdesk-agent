@@ -446,6 +446,12 @@ v0.2 状态规则：`SUPPORTED` 至少引用一条当前观测事实；`SUSPECTE
 
 `cmd/eval` 支持 `-mode=fixed|agent`、`-split=dev|holdout|all`、`-llm=mock|openai`、`-out=<path.json>`。两种调度均使用相同场景、TaskScope 与共享数据源收窄策略；期望答案只交给 `eval.ScoreCase`。输出只含脱敏的逐例评分类别/计数、trace 用量统计与汇总，不包含原始报告、prompt、凭证或 provider 错误正文。`mock` 返回固定的通用 `INCONCLUSIVE` 报告，仅用于验证离线跑分链路，不作为模型质量成绩；质量对照应选择 `openai` 并记录模型配置。
 
+### 6.15 D1-1 知识文档格式与章节切分
+
+首批知识文档以自编 Markdown 放在 `testdata/knowledge/`，文件以 `---` 行包裹固定 `key: value` frontmatter；不引入 YAML 依赖。必填字段为 `doc_key`、正整数 `version`、`title`、`service`、`doc_type`、`access_scope`、`status`、`source`。`doc_type` 仅允许 `runbook`、`postmortem`、`error_code`、`release_rule`；`status` 仅允许 `active`、`deprecated`；`access_scope` 必须非空，授权检查默认 fail-closed。
+
+切分器按 Markdown `##` / `###` 标题生成章节 chunk，保留由父子标题组成的 `section_path`，并按文档顺序从 1 编号。空章节忽略；没有有效正文的文档拒绝。输入换行规范化为 LF 后计算 SHA-256 小写十六进制哈希：chunk 哈希针对规范化章节路径与正文，文档哈希针对规范化完整 Markdown（包含 frontmatter）。相同内容重复解析必须得到相同字段、位置和哈希。D1-1 只负责解析、验证与切分，不导入数据库、不实现检索或 Agent 接入。
+
 ---
 
 ---
