@@ -24,6 +24,8 @@ const (
 	OutboxStatusPending int16 = 0
 	// OutboxStatusSent is an event accepted by the broker and marked sent.
 	OutboxStatusSent int16 = 1
+	// OutboxStatusPublishing is an event held by a publisher with a live lease token.
+	OutboxStatusPublishing int16 = 2
 )
 
 // DiagnosisJob is the persistence model; API handlers should project a response DTO rather than
