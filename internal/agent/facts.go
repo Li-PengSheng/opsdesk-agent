@@ -239,6 +239,33 @@ func ExtractStepFacts(stepNo int32, toolName string, output json.RawMessage) []F
 		if result.Runbook != "" {
 			appendFact("runbook", "runbook", result.Runbook, "", "", result.ServiceName, "fixture")
 		}
+
+	case "search_knowledge":
+		// Knowledge citations remain auxiliary; C2 deliberately excludes this kind from current observations.
+		var result struct {
+			Matches []struct {
+				DocKey      string `json:"doc_key"`
+				Version     int    `json:"version"`
+				SectionPath string `json:"section_path"`
+				Service     string `json:"service"`
+				Source      string `json:"source"`
+				Snippet     string `json:"snippet"`
+			} `json:"matches"`
+		}
+		if json.Unmarshal(output, &result) != nil {
+			return nil
+		}
+		for _, match := range result.Matches {
+			value := struct {
+				DocKey      string `json:"doc_key"`
+				Version     int    `json:"version"`
+				SectionPath string `json:"section_path"`
+				Service     string `json:"service"`
+				Source      string `json:"source"`
+				Snippet     string `json:"snippet"`
+			}{match.DocKey, match.Version, match.SectionPath, match.Service, match.Source, match.Snippet}
+			appendFact("knowledge_chunk", "knowledge_chunk", value, "", "", match.Service, "live")
+		}
 	}
 	return facts
 }
