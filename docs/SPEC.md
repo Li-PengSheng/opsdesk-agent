@@ -367,7 +367,7 @@ WHERE id = $2 AND status = 1 AND run_token = $3 AND lease_until > NOW();
 
 ### 6.3 模型执行边界
 
-模型 base URL、名称、密钥使用配置；真实模型需验证 Chat Completions 工具调用兼容性。默认 Mock 可复现工程流程，真实模型演示单独评估。工具名、参数、结果大小、服务归属全校验，工单与模型输出均不可信；严禁执行任意指令。最多 10 次工具调用（并行调用分别计数）、最多 10 次模型请求；默认输出 token 上限为 2048，并受总超时约束。提示模型每轮并行发起 2～3 个工具调用且不得超过剩余预算，证据充分时尽早收敛。故障分类统一使用 `pool_exhausted`、`deploy_regression`、`cache_failure`、`queue_backlog`、`gpu_saturation`、`issuer_config_regression`、`no_anomaly`、`insufficient_evidence`、`unknown`，不得根据案例身份猜答案。未知工具拒绝。预算耗尽时仍由 `ErrToolCallBudgetExceeded` / `ErrLLMCallBudgetExceeded` 明确返回，不得静默截断或伪造报告。报告使用 JSON schema/结构体验证，证据引用实际 step 编号；证据不足标记不确定。
+模型 base URL、名称、密钥使用配置；真实模型需验证 Chat Completions 工具调用兼容性。默认 Mock 可复现工程流程，真实模型演示单独评估。工具名、参数、结果大小、服务归属全校验，工单与模型输出均不可信；严禁执行任意指令。最多 10 次工具调用（并行调用分别计数）、最多 10 次模型请求；默认输出 token 上限为 2048，并受总超时约束。Worker、Eval Agent 与 Fixed Workflow 必须复用同一默认输出上限：调用入口不得各自硬编码覆盖，`NewLoop` 在 `maxTokens <= 0` 时统一回落默认值，显式正数仍保留为自定义或测试预算。统一默认来源用于避免运行时配置漂移，并保证 Fixed 与 Agent 对照实验的预算一致。提示模型每轮并行发起 2～3 个工具调用且不得超过剩余预算，证据充分时尽早收敛。故障分类统一使用 `pool_exhausted`、`deploy_regression`、`cache_failure`、`queue_backlog`、`gpu_saturation`、`issuer_config_regression`、`no_anomaly`、`insufficient_evidence`、`unknown`，不得根据案例身份猜答案。未知工具拒绝。预算耗尽时仍由 `ErrToolCallBudgetExceeded` / `ErrLLMCallBudgetExceeded` 明确返回，不得静默截断或伪造报告。报告使用 JSON schema/结构体验证，证据引用实际 step 编号；证据不足标记不确定。
 
 同一 Loop 执行内，以工具名和规范化后的 JSON 参数作为重复调用键（对象字段顺序不影响比较）。相同调用已成功时禁止再次执行；超时失败允许一次重试，最多实际执行两次。其他失败不自动重试。被拦截的重复调用仍消耗工具预算并写入失败审计步骤，参数只记录脱敏类别与字节数，向模型返回固定提示；参数或工具变化则可继续调查。模型应自主选择只读工具，遇到超时或数据不可用可切换来源，关键观测缺失时应停止并输出不确定结论。
 
@@ -455,7 +455,7 @@ v0.2 状态规则：`SUPPORTED` 至少引用一条当前观测事实；`SUSPECTE
 
 运行时观测仍只从 `testdata/scenarios/case-001.json` 至 `case-015.json` 加载；文件名只使用不透明编号，前 10 例属于 `dev`，后 5 例属于 `holdout`。答案仅放入独立的 `testdata/eval_specs.json`。评测加载器严格拒绝未知字段、重复/非法 CaseID、错误 split、缺失场景、非法状态或不完整事实要求，并验证每条 spec 都只对应一个可加载 Scenario。Scenario 结构和传入 `NewScenarioRegistry` 的值不得带 CaseID、cause code、所需答案或 EvalCaseSpec；holdout 只有在命令显式选择时才运行，不能被合并到 dev 指标。
 
-`cmd/eval` 支持 `-mode=fixed|agent`、`-split=dev|holdout|all`、`-llm=mock|openai`、`-out=<path.json>`。两种调度均使用相同场景、TaskScope 与共享数据源收窄策略；期望答案只交给 `eval.ScoreCase`。输出只含脱敏的逐例评分类别/计数、trace 用量统计与汇总，不包含原始报告、prompt、凭证或 provider 错误正文。`mock` 返回固定的通用 `INCONCLUSIVE` 报告，仅用于验证离线跑分链路，不作为模型质量成绩；质量对照应选择 `openai` 并记录模型配置。
+`cmd/eval` 支持 `-mode=fixed|agent`、`-split=dev|holdout|all`、`-llm=mock|openai`、`-out=<path.json>`。两种调度均使用相同场景、TaskScope 与共享数据源收窄策略；期望答案只交给 `eval.ScoreCase`。输出只含脱敏的逐例评分类别/计数、trace 用量统计与汇总，不包含原始报告、prompt、凭证或 provider 错误正文。`mock` 返回固定的通用 `INCONCLUSIVE` 报告，仅用于验证离线跑分链路，不作为模型质量成绩；质量对照应选择 `openai` 并记录模型配置。归档评测报告必须以对应原始 JSON 的实际 `model` 与各组运行配置为准，并区分历史配置与当前默认配置；未重新实测前不得声明统一预算或优化后的新结果。
 
 ### 6.15 D1-1 知识文档格式与章节切分
 

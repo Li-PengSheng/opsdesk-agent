@@ -23,7 +23,7 @@
   - **预算、重复保护与上下文工程**：每轮最多 10 次工具调用、10 次模型请求、单次 LLM 15s / Tool 5s 超时、满工具预算收敛；拦截相同工具与规范化参数重复调用（超时保留 1 次有界重试）；日志聚合去重 + `16 KiB` 输入预算裁剪（保 `facts` 与 `tool_call_id` 配对完整）。
   - **结构化事实引用与 v0.2 报告协议**：成功工具输出自动提取 `facts` 并绑定 `job/attempt/step/fact_id` 四元组回填原值，禁止伪造/跨步/失败步骤引用；支持 `report_version`、`diagnosis_status`（`SUPPORTED` / `SUSPECTED` / `INCONCLUSIVE` / `NO_ANOMALY`）与 `cause_code`，历史 v0.1 终态报告保持不可变兼容。
   - **全链路轻量追踪与脱敏审计**：`job_steps` + `job_llm_calls` 均经租约栅栏写入，按共享 `event_seq` 重建模型与工具交替时间线；合法输入规范化、非法输入脱敏记录类别与字节数、未知工具名归一为 `unknown_tool`、工单与日志凭证自动脱敏。
-- **离线评测体系（`internal/eval` + `cmd/eval`）**：15 例版本化场景（`dev` 10 + `holdout` 5，运行时与标准答案物理隔离），量化对比固定流程 vs 自主决策 Agent（Agent R2 根因准确率 `66.7%` vs Fixed `22.2%`，详见 [docs/c6-eval-report.md](docs/c6-eval-report.md)）。
+- **离线评测体系（`internal/eval` + `cmd/eval`）**：15 例版本化场景（`dev` 10 + `holdout` 5，运行时与标准答案物理隔离），量化对比固定流程 vs 自主决策 Agent（历史 C6 归档模型为 `deepseek-flash`，R2 严格根因准确率 Agent `66.7%` vs Fixed `22.2%`，详见 [docs/c6-eval-report.md](docs/c6-eval-report.md)；样本仅 15 个合成案例，且历史 R2 两组输出预算不一致，不能外推为线上准确率或已统一预算复测）。
 - **运维知识库与授权检索（v0.3）**：
   - 版本化入库：`knowledge_documents`（`uk_knowledge_doc_one_active` 部分唯一索引保证单活跃版本）+ `knowledge_chunks`，支持 `cmd/ingest` 幂等入库、SHA-256 变更判定与版本激活/回滚。
   - 授权检索与工具契约：基于 PostgreSQL 原生 `pg_trgm` GIN 索引在 SQL 层前置过滤 `status='active'`、`access_scope` 与服务范围（基线 `Recall@3=1.000`、`MRR=0.938`）；`search_knowledge` 工具默认 fail-closed 拦截越权并把结果标记为非观测证据 `untrusted_knowledge: true`（`cmd/worker` 暂未装配，待引入可信用户 scope 授权表后再接入）。
