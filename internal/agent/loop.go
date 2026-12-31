@@ -182,7 +182,7 @@ cause_code 只能从所有案例共享的标准故障分类词表中选一个：
 - suspected_root_cause：非空字符串。
 - diagnosis_status：必须且只能是 SUPPORTED、SUSPECTED、INCONCLUSIVE、NO_ANOMALY 之一。
 - cause_code：必填规范短码，仅用小写字母、数字、下划线或连字符，长度 1..64。
-- evidence：数组；有 facts 时优先只提交 {"step_no": <整数>, "fact_id": "<fact_id>"}；没有 facts 的兼容场景可提交 {"step_no": <整数>, "detail": "<非空字符串>"}。step_no 只能引用本次执行成功的工具步骤；失败步骤不得作为证据。facts 的值和展示 detail 由程序回填，不要提交 fact 字段。SUPPORTED 和 NO_ANOMALY 必须至少引用一条 metric/log_group/deployment/dependency 当前观测；SUSPECTED 至少一条有效证据；INCONCLUSIVE 可用空数组。手册与工单只能辅助解释，不能替代当前观测；任何查询失败或数据不可用都不能判为 NO_ANOMALY。
+- evidence：数组；有 facts 时优先只提交 {"step_no": <整数>, "fact_id": "<fact_id>"}；没有 facts 的兼容场景可提交 {"step_no": <整数>, "detail": "<非空字符串>"}。step_no 只能引用本次执行成功的工具步骤；失败步骤不得作为证据。facts 的值和展示 detail 由程序回填，不要提交 fact 字段。SUPPORTED 和 NO_ANOMALY 必须至少引用一条 metric/log_group/deployment/dependency 当前观测；SUSPECTED 至少一条有效证据；INCONCLUSIVE 可用空数组。手册、知识库与工单只能辅助解释，不能替代当前观测；当前观测工具（query_service_metrics、query_service_logs、get_recent_deployments、get_service_dependencies）只要存在本轮尚未恢复的执行失败或数据不可用，就不能判为 NO_ANOMALY，也不能用其他服务、窗口或工具的成功结果掩盖；同一工具和相同参数的重试成功可解除该查询的缺口。合法的空数组或空记录不是查询失败；不必调用全部观测工具，但不得忽略已发生的未恢复观测失败。
 - recommended_actions：至少包含一个非空字符串的数组。
 - needs_human_confirmation：必填布尔值，只能是 true 或 false，不能省略或为 null。
 不要添加额外字段，不要输出 Markdown 代码块（尤其是带 json 标记的代码块），也不要在 JSON 前后输出任何其他文字。`
@@ -227,6 +227,7 @@ func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo i
 	callHistory := make(map[string]toolCallHistory)
 	observations := make([]toolObservation, 0, MaxToolCalls)
 	factIndex := NewFactIndex(jobID, attemptNo)
+	observationGaps := newObservationGapTracker()
 	var eventSeq, callNo int32
 
 	for llmCalls := 0; llmCalls < MaxLLMCalls; llmCalls++ {
@@ -279,7 +280,7 @@ func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo i
 		}
 
 		if len(response.ToolCalls) == 0 {
-			report, err := parseDiagnosisReport(response.Content, succeededSteps, factIndex, jobID, attemptNo)
+			report, err := parseDiagnosisReport(response.Content, succeededSteps, factIndex, jobID, attemptNo, observationGaps)
 			if err != nil {
 				return nil, err
 			}
@@ -307,7 +308,7 @@ func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo i
 			if err != nil {
 				return nil, ErrInvalidToolCall
 			}
-			callKey := call.Name + "\x00" + canonicalInput
+			callKey := toolCallKey(call.Name, canonicalInput)
 
 			executedSteps++
 			startedAt := time.Now()
@@ -379,6 +380,8 @@ func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo i
 				Output:   append(json.RawMessage(nil), output...),
 			})
 			if !duplicate {
+				// A blocked duplicate never reached a tool, so it must not alter gaps.
+				observationGaps.recordResult(recordedToolName, canonicalInput, toolErr)
 				if status == stepStatusSuccess {
 					history.succeeded = true
 				} else if errors.Is(toolErr, context.DeadlineExceeded) {
@@ -484,6 +487,7 @@ func parseDiagnosisReport(
 	factIndex *FactIndex,
 	jobID int64,
 	attemptNo int32,
+	observationGaps *observationGapTracker,
 ) (DiagnosisReport, error) {
 	// The private fact-free rawEvidence wire type is intentional: DisallowUnknownFields
 	// must reject a model-supplied "fact" object rather than trusting fabricated values.
@@ -606,9 +610,19 @@ func parseDiagnosisReport(
 			}
 		}
 		switch diagnosisStatus {
-		case DiagnosisStatusSupported, DiagnosisStatusNoAnomaly:
+		case DiagnosisStatusSupported:
 			if !hasCurrentObservation {
 				return DiagnosisReport{}, fmt.Errorf("%w: %s requires current observation evidence", ErrInvalidDiagnosisReport, diagnosisStatus)
+			}
+		case DiagnosisStatusNoAnomaly:
+			if !hasCurrentObservation {
+				return DiagnosisReport{}, fmt.Errorf("%w: %s requires current observation evidence", ErrInvalidDiagnosisReport, diagnosisStatus)
+			}
+			// Other successful observations cannot hide a current-attempt query
+			// that failed and was never recovered; report rejection keeps the
+			// model from turning incomplete coverage into a healthy conclusion.
+			if observationGaps.hasUnresolved() {
+				return DiagnosisReport{}, fmt.Errorf("%w: %s cannot ignore unresolved observation failures", ErrInvalidDiagnosisReport, diagnosisStatus)
 			}
 		case DiagnosisStatusSuspected:
 			if len(evidence) == 0 {

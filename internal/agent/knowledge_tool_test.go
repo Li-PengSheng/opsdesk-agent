@@ -212,7 +212,7 @@ func TestSearchKnowledgeToolRegistryRedactsAndBoundsUntrustedText(t *testing.T) 
 	index.RecordStep(17, 1, 3, stepStatusSuccess, facts)
 	_, err = parseDiagnosisReport(
 		`{"report_version":"v0.2","summary":"manual reference","suspected_root_cause":"unknown","diagnosis_status":"SUPPORTED","cause_code":"unknown","evidence":[{"step_no":3,"fact_id":"s3_f1"}],"recommended_actions":["collect current metrics"],"needs_human_confirmation":true}`,
-		map[int]bool{3: true}, index, 17, 1,
+		map[int]bool{3: true}, index, 17, 1, nil,
 	)
 	if !errors.Is(err, ErrInvalidDiagnosisReport) {
 		t.Fatalf("knowledge-only SUPPORTED report error = %v, want ErrInvalidDiagnosisReport", err)

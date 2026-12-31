@@ -84,6 +84,7 @@ func RunFixedWorkflowForJob(
 
 	succeededSteps := make(map[int]bool, len(steps))
 	factIndex := NewFactIndex(jobID, attemptNo)
+	observationGaps := newObservationGapTracker()
 	observations := make([]toolObservation, 0, len(steps))
 
 	for i, step := range steps {
@@ -132,6 +133,7 @@ func RunFixedWorkflowForJob(
 		if err := recorder(ctx, record); err != nil {
 			return nil, err
 		}
+		observationGaps.recordResult(recordedToolName, string(arguments), toolErr)
 		// Only durably recorded successes may support final report evidence.
 		if status == stepStatusSuccess {
 			succeededSteps[stepNo] = true
@@ -167,7 +169,7 @@ func RunFixedWorkflowForJob(
 		return nil, ErrInvalidToolCall
 	}
 
-	report, err := parseDiagnosisReport(response.Content, succeededSteps, factIndex, jobID, attemptNo)
+	report, err := parseDiagnosisReport(response.Content, succeededSteps, factIndex, jobID, attemptNo, observationGaps)
 	if err != nil {
 		return nil, err
 	}

@@ -429,6 +429,19 @@ B4 真实模型三例实测由 `internal/agent/scenario_live_test.go` 提供，�
 
 v0.2 状态规则：`SUPPORTED` 至少引用一条当前观测事实；`SUSPECTED` 至少有一条有效证据；`INCONCLUSIVE` 允许空证据；`NO_ANOMALY` 至少引用一条当前观测事实。当前观测仅指 `metric`、`log_group`、`deployment`、`dependency` facts；`runbook` 与 `ticket` 只能辅助解释。失败工具步骤不是事实，查询失败绝不能支撑 `NO_ANOMALY`。
 
+`NO_ANOMALY` 的观测缺口规则（防止其他成功观测掩盖未恢复的查询失败）：
+
+- 当前观测工具固定为 `query_service_metrics`、`query_service_logs`、`get_recent_deployments`、`get_service_dependencies`。`NO_ANOMALY` 除必须引用当前观测事实外，报告校验时本轮若仍有已实际执行且未恢复的当前观测查询失败，必须返回 `ErrInvalidDiagnosisReport`；不允许用其他成功观测覆盖该缺口。
+- 查询身份由工具名与规范化 JSON 参数组成（对象键顺序与空白不影响身份）。相同工具、相同规范化参数的合法重试成功后，只解除该查询的未恢复缺口；不同服务、时间窗口、工具或参数的成功查询不得清除其他查询的失败状态。
+- 缺口状态只在当前 Job 的当前 Attempt 内有效，于每次 `RunForJob` / `RunFixedWorkflowForJob` 开始时独立初始化；不跨 Job/Attempt 共享，不使用全局可变状态，不写入数据库、审计输出、模型消息或外部 API。
+- 以下结构化执行结果计入未恢复观测失败：`context.DeadlineExceeded`、`ErrToolDataUnavailable`、实际观测工具执行错误、无效工具输出、事实提取失败（含事实附加后的输出上限失败）。合法空数组、合法空发布记录或“无匹配”属于成功结果，不等价于数据源不可用。未知工具、非法参数、未授权请求等在执行数据源前即被拒绝，不创建新的观测缺口，也不得清除已有缺口；重复调用保护拦截的尝试同样既不创建也不清除缺口，原有审计与预算语义保持不变。
+- 辅助工具 `get_ticket`、`get_runbook`、`search_knowledge` 不属于当前观测工具；它们的失败不构成当前观测缺口，其事实也不能替代当前观测证据。
+- 不要求模型执行全部当前观测工具；只要至少有一条有效当前观测事实，且不存在未恢复的观测失败，`NO_ANOMALY` 可以通过。
+- Agent Loop 与 Fixed Workflow 必须使用同一套缺口跟踪与报告校验规则；不满足条件时沿用 `ErrInvalidDiagnosisReport` 与现有上层错误处理，不自动把模型报告改写成其他诊断结论。`SUPPORTED`、`SUSPECTED`、`INCONCLUSIVE` 原有规则不变，其中 `INCONCLUSIVE` 仍允许缺失观测。
+- 该机制只防止已知未恢复的观测查询失败被忽略，不能证明模型已调查所有潜在故障，也不能证明未查询的数据源正常；历史五字段报告、历史终态报告及缓存读取保持兼容。
+
+验收条件：指标成功但日志超时且未重试的 `NO_ANOMALY` 被拒绝；相同查询超时后重试成功可恢复；不同服务或窗口成功不能清除原失败；重复调用拦截不改变缺口；合法空结果不误报失败；辅助工具失败不单独形成缺口；Fixed Workflow 与 Agent 拒绝规则一致；不同 Job/Attempt 不串扰；`INCONCLUSIVE`、`SUPPORTED`、`SUSPECTED` 与历史协议测试保持通过。
+
 历史终态 `diagnosis_jobs.result` 不迁移、不重写、不补造版本、状态、原因码或 fact ID。该列为 PostgreSQL `JSONB`：它保留 JSON 值，但不保证保留写入时的空白或键顺序。缓存 miss 路径将数据库驱动返回的 JSONB 表示直接写入缓存并返回；缓存 hit 路径直接返回同一缓存字节，因此旧报告两种读取路径必须逐字节一致，且不得增补新字段。新旧报告按字段是否出现区分，不根据读取时间或缓存路径改变结构。
 
 ### 6.11 C3 上下文压缩与消息预算
