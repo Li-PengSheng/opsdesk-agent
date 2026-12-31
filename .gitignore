@@ -8,3 +8,9 @@ coverage.out
 .aws/
 .codex/
 .agents/
+web/node_modules/
+web/dist/
+web/.vite/
+web/.env
+web/.env.*
+!web/.env.example
