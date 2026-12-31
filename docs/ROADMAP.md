@@ -1,31 +1,24 @@
-# OpsDesk 后续开发计划
+# OpsDesk 后续开发计划与交付状态
 
-> **下一步 · F1（真实任务工作台与演示交付）**　当前项目实现基线为 `v0.4.0`（已有 Tag `v0.1.1` / `v0.2.0` / `v0.4.0`；BUG-01～04 为之后的收尾修复，未创建新 Tag）。阶段 A 核心加固与 A1～A5、阶段 B（多场景动态调查）、阶段 C（事实引用/协议/上下文/追踪/15 例评测）、阶段 D（版本化知识库与授权检索）与阶段 E（多实例 SKIP LOCKED 发布抢占、故障注入、优雅停机与 1/2/4 逻辑 Worker 压测）历史验收已完成；A6 尚有 `govulncheck` 与两分钟演示录像未完成，分别合并至 F3/F2。阶段 F 尚未开发，后续可按需推进 F1～F3。
+> **当前状态（2026-12-31）**：主体功能冻结，准备最终求职展示与独立 Review。MVP 与历史阶段（v0.1.1 加固、v0.2 场景与评测、v0.3 知识库、v0.4 多实例/故障验证）以及 **Step 1～3 工程收口**（CAS/严格协议/API 停机、Outbox 批次释放/核心精简、Worker 六工具场景模式）均已完成并留有验收记录。当前不再开启新功能，`README.md` 仅记录当前已验证能力；本文件保留历史实验与验收流水，旧名称/历史结果不得当作当前实现或重新实测结论。
 
-## 打开项目先看这里
+## 当前状态
 
-**谁会用？** 值班人员收到“订单接口最近十分钟大量 504”的工单。他需要知道发生了什么、依据在哪里、还有什么没查清，以及下一步该人工检查什么。系统只读调查，最终由人决定如何处理和关闭工单。
+| 范围 | 状态 | 说明 |
+|---|---|---|
+| 主体功能与工程收口 | 已完成，功能冻结 | Step 1～3 已通过独立 Review；`make check`、`make integration`、`make acceptance` 通过 |
+| 默认 Worker | 已交付 | `fixture` 三工具 + DemoMock/OpenAI 路径；`scenario` 单配置场景六工具，真实 Job 身份与服务匹配校验 |
+| 离线评测 | 已完成 | Mock 链路可复现 15 例；历史真实模型 C6 结果与限制见 [c6-eval-report.md](c6-eval-report.md)，当前版本未重新调用真实模型 |
+| 压测与故障验收 | 历史验收完成 | 真实 PG/RabbitMQ 的 E1～E4 `-race` 验收与 E5 单进程 1/2/4 逻辑 Worker 压测，见 [e5-benchmark-report.md](e5-benchmark-report.md) |
+| 知识库 | 独立模块完成 | 入库/版本/授权检索与工具单测/集成验收完成；未接入 Worker，缺少可信用户知识 scope 来源 |
+| F1.1 真实任务工作台 | 静态展示 | [工作台](workbench.html) 支持合成示例与同源 API 任务；[Playground](playground.html) 保留教学模拟 |
+| F2 两分钟演示录像 | 暂缓 | 尚未录制；禁止展示真实密钥或私人数据 |
+| F3 发布材料与最终检查 | 暂缓/部分待办 | README/规格已收口；`govulncheck` 当前环境未安装，未声明已执行；真实模型后续复测按需进行 |
 
-**做完是什么样？** 提交工单后拿到任务 ID。打开任务详情，左侧能看到状态与重试次数，中间能看到每次模型请求和工具查询，右侧显示结论。点击“连接池使用率 99%”能定位到本轮实际返回该值的工具记录。如果查询超时，报告应说明缺了什么数据，不能把超时写成“连接池已满”或“服务正常”。这里的数值是演示样例。
+仍明确的边界：观测为合成数据，未接入真实 Prometheus/日志/K8s；工具只读，操作与关闭工单由人工确认；单场景部署不支持按工单自动匹配真实事故；外部模型调用不保证 Exactly Once，也不宣称当前历史真实模型指标可外推到线上。
 
-| 现在仓库里有什么 | 还有什么做不到 | 去哪一步解决 |
-| --- | --- | --- |
-| 当前已具备（以 v0.4.0 为基线） | 现存边界 | 后续对应工作 |
-| --- | --- | --- |
-| 工单/任务/Outbox/租约/多实例并发、Mock 与真实模型客户端、审计脱敏、失败步骤与 v0.2 报告校验 | 未完成多主机或生产级部署验证；外部模型不保证 Exactly Once；BUG-01～04 收尾修复后的统一预算/新 Prompt/新证据协议尚未真实模型复测 | F1/F2/F3 展示与交付准备；按需补充复测 |
-| Agent Runtime 已实现默认 Worker 3 工具与 Scenario/Eval 6 工具；`search_knowledge` 独立授权工具 | 默认 Worker 未装配完整 6 工具场景调查与 `search_knowledge`；缺少可信用户知识 scope 授权来源 | F1 真实工作台与证据追溯；知识 scope 接入留待后续授权模型 |
-| 15 例离线评测与 C6 历史报告（归档模型 `deepseek-flash`） | 样本仅 15 个合成案例、holdout 仅 5 例；历史 R2 Fixed/Agent 预算不一致，不能用新协议/新预算结果替代 | 后续按需真实模型复测，不表述为线上准确率 |
-| 版本化知识库入库、`pg_trgm` 检索、`search_knowledge` 工具及独立 PostgreSQL 集成验收 | 默认 Worker 未接线，不能称为默认端到端知识检索；`knowledge_chunk` 仅辅助资料 | F3 交付说明与后续授权接线 |
-| E1～E4 真实 PostgreSQL/RabbitMQ 故障与并发验收；E5 单进程内 1/2/4 组逻辑 Worker 调度压测 | E5 为同进程协程、固定 200ms 模拟执行器，不代表真实 LLM 推理吞吐或多主机扩展 | 按需扩展真实环境验证 |
-| 教学模拟页面 | 尚无真实任务工作台、时间线/报告/证据追溯页面，也无两分钟演示录像与最终发布材料 | F1/F2/F3 |
-
-**怎么判断做完？** 每次只选一个编号。先用失败例子说明缺口，再做最小改动，最后跑正常、异常和回归用例。只有观察到下文对应的预期结果并在文末记录复现方法，才能打勾。写完但没测记“待验证”，环境缺失记“阻塞”，有意不做的选项记“跳过＋理由”。实验未提升也可完成，前提是对照公平、结果可复现。
-
-**三个容易混淆的词**：一次工单可发起多个诊断任务（job），同一任务失败后可重试多轮（attempt），一轮中每次工具调用是一条步骤（step）。找证据时三者都要对上。任务成功只说明拿到了有效报告，仍可能无法判断根因，工单也不会自动关闭。
-
-目标是让同一条故障工单在不同证据下得到不同的调查结论，并能复现调查过程，验证结论依据，测量成本和故障恢复能力。面向 Go 后端和 AI Agent 应用开发两个求职方向。
-
-[SPEC.md](SPEC.md) 是现行开发规格。本计划描述候选改进，不改变现有协议、数据库或部署约束。每一步先读规格和相关测试。涉及行为、接口、表结构、依赖或预算变化时，先在规格写清原因、兼容策略与验收条件，再写实现。用户主写核心代码，AI 协助拆解、评审和排查。README 只记录已验证的能力。
+<details>
+<summary>历史里程碑、逐项验收与实验流水（归档；含旧版本名称与历史结果）</summary>
 
 ## 里程碑与取舍
 
@@ -270,3 +263,6 @@ D2 集成检索实测（9 条查询；正例 8 条）：
 | 2026-12-31 | 工程收口 Step 1：正确性修复 | 工单状态改为旧状态条件更新（CAS），提交诊断事务同步加旧状态谓词并补齐真实 PostgreSQL 并发回归测试；取消新报告旧五字段降级，三个 v0.2 协议字段缺失/null/空/错类型/未知值均拒绝，DemoMock 按实际工具结构化 facts 选择与诊断结论一致的相关证据，关键观测缺失、失败或不支持异常时返回 INCONCLUSIVE，历史存储旧报告与缓存读取保持兼容；API 改用标准库 `http.Server` 固定超时、SIGINT/SIGTERM 独立宽限期 Shutdown 与超时强制 Close（文档明确 Close 不保证 Handler goroutine 全部结束），同步监听启动失败立即返回。同步更新 SPEC、README、ARCHITECTURE。 | 修改前基线 `make check` 通过；先复现工单状态覆盖失败后修复。最终 `gofmt`/`git diff --check`、`go test ./... -count=1`、`go test -race ./...`、`go vet ./...`、`make check`、`make integration`、`make acceptance`（全量 `-race`）均通过；未调用真实模型。 | 待独立 Code Review；真实模型新协议复测不在本步范围，Step 2～4 未开始 |
 | 2026-12-31 | 工程收口 Step 2：可靠性优化与核心精简 | 新增 Outbox 连接故障批次释放：`ensurePublisher` 失败后仅对当前事件递增 attempts，其余未尝试事件通过 token+lease+id 栅栏批量释放回 PENDING 且 attempts 不变、设置退避 `available_at`；删除 `ListPending`/`MarkSent`/`ScheduleRetry` 旧接口；run/publish 令牌合并为 `newLeaseToken`；删除 `Loop.Run`、`RunFixedWorkflow` 与 `Registry.Execute` 兼容入口；新增 `execution.go` 统一 Agent/Fixed 工具步骤执行、脱敏、事实附加、审计与观测缺口更新；拆出 `report.go` 集中报告解析与类型；DemoMock 清理数值分支与重复存在性判断，补充 local-test 低负载但 5xx 升高不得 NO_ANOMALY 回归；更新 SPEC/ARCHITECTURE/playground 过时接口名与 Outbox 行为说明。 | `make check`（含 `go test ./...`、`go test -race ./...`、`go vet ./...`）、`make integration`、`make acceptance`（全量 `-race`，含新 Outbox 批次故障测试）、`git diff --check` 与 `gofmt -l` 通过；`cmd/eval` Mock fixed/agent 15 例均执行成功并可读取 summary（仅验证链路，未调用真实模型）。 | 待独立 Code Review；Step 3 Worker 场景接入未开始，未重新运行真实模型评测 |
 | 2026-12-31 | 工程收口 Step 3：Worker 六工具场景调查 | 提取共享 `scenario.BuildScenarioTaskScope` 并让 Eval 复用；Worker 新增 `OBSERVATION_MODE=fixture|scenario` 与 `SCENARIO_ID`，scenario 模式启动时从固定 `testdata/scenarios` 加载单个场景并校验根拓扑，非法配置/缺失文件/非法数据/根服务不匹配均明确失败且不回退 fixture；新增最小 `internal/worker` 共享执行器（真实 JobID/TicketID/TicketSnapshot/AttemptNo/run_token、三工具 fixture 与六工具 scenario 装配、每 Job 独立 TaskScope/FactIndex/审计状态）；新增 HTTP→Outbox→RabbitMQ→Worker 执行器→Agent Loop→六工具→Steps/Trace/Report 真实异步端到端验收，覆盖服务不匹配、Observation Gap、同一场景并发 Job 隔离、fixture 回归与 scenario DemoMock 边界；同步 SPEC/ARCHITECTURE/README/.env.example。 | `go test ./... -count=1`、`go vet ./...`、`make check`、`make integration`、`make acceptance`、`git diff --check`、`gofmt -l` 均通过；新增 `-race -count=1` 场景验收 `TestAcceptance_WorkerScenarioHTTPEndToEnd` 与 `TestAcceptance_WorkerScenarioJobIsolationAndFixtureMode` 通过；`cmd/eval` Mock fixed/agent 15 例均执行成功（仅验证链路，未调用真实模型）。 | 待独立 Code Review；未使用真实模型收费请求，未做真实多主机/生产部署验证；知识库未接入 Worker，Step 4 文档重写未开始 |
+| 2026-12-31 | 工程收口 Step 4：文档精简、交付验证与功能冻结 | README 重写为面向首次访问者的精简首页，覆盖架构图、核心设计、可复现启动、六工具场景演示、证据化实验表与能力边界；明确 `make worker` 会重新 source `.env` 的优先级陷阱，给出先 source 再显式覆盖 `LLM_MODE=mock`/模式的安全命令；DemoMock 摘要改为“本次工具返回的合成观测数据”以同时适配 fixture 与 scenario；SPEC/ROADMAP/ARCHITECTURE 同步功能冻结、当前状态与历史归档，保留核心规格、实验数据与旧记录；核验 C6 原始 JSON 与 E5/知识库历史数据，隔离复核 1/2/4 逻辑 Worker 压测，并在临时数据库/队列完成 API 与 scenario Worker 真实启动冒烟。 | `git diff --check`、`gofmt -l`、`go test ./... -count=1`、`go vet ./...`、`make check`、`make integration`、`make acceptance`、Step 3 场景 `-race` 端到端验收、Fixed/Agent 15 例 Mock Eval 均通过；README 相对链接与全部 Shell 代码块校验通过；`govulncheck` 未安装，未执行；未调用真实收费模型。 | 等待最终独立 Review；F1.1 前端工作台、F2 演示录像与 F3 发布材料/`govulncheck` 仍暂缓；历史真实模型结果不代表当前版本复测 |
+
+</details>

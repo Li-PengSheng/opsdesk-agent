@@ -195,7 +195,7 @@ func buildDemoDiagnosis(serviceName string, messages []Message) (demoDiagnosis, 
 	conclusion := chooseDemoConclusion(serviceName, metrics, observationFailed)
 	return demoDiagnosis{
 		ReportVersion:      ReportVersionV2,
-		Summary:            "离线演示诊断：结论基于内置 fixture 数据。",
+		Summary:            "离线演示诊断：结论基于本次工具返回的合成观测数据。",
 		SuspectedRootCause: conclusion.rootCause,
 		DiagnosisStatus:    conclusion.status,
 		CauseCode:          conclusion.causeCode,

@@ -12,12 +12,12 @@ updated: 2026-12-31
 # OpsDesk — AI 智能工单与异步故障诊断平台（v0.4.0 规格说明书）
 
 > [!info] 文档定位
-> 本文档是 **OpsDesk（仓库名：`opsdesk-agent`）** 的开发规格唯一事实来源（Single Source of Truth；既记录现行约束，也保留历史演进上下文）。具体实现与验收以源码、测试和实验归档为准；阶段 F 尚未开发。
+> 本文档是 **OpsDesk（仓库名：`opsdesk-agent`）** 的开发规格唯一事实来源（Single Source of Truth；既记录现行约束，也保留历史演进上下文）。具体实现与验收以源码、测试和实验归档为准；主体功能已冻结，Step 1～3 工程收口已完成，F2/F3 等展示与扩展事项暂缓（见 ROADMAP）。为演示已有任务链路，F1.1 通过公开 GET /workbench 提供单页静态工作台，默认展示明确标识的合成样例。连接模式仅使用同源现有鉴权 API，密钥仅驻留页面内存，按 attempt + step_no + fact_id 回溯证据。不改任务、权限与消息协议。
 > 无论是人类开发，还是交给 AI 编程助手（Cursor / Claude Code / Antigravity 等）辅助编码，**一律严格遵循本文档的选型、表结构、一致性契约与边界限制，禁止擅自扩展技术栈或过度设计。**
 
 ### 版本基线说明
 
-- **当前项目实现基线：`v0.4.0`**。仓库已有历史 Tag `v0.1.1`、`v0.2.0`、`v0.4.0`；BUG-01～04 收尾修复位于 `v0.4.0` 之后的提交历史，未创建新的 Git Tag，也不声明 `v1.0.0` 已发布。
+- **当前项目实现基线：`v0.4.0`**。仓库已有历史 Tag `v0.1.1`、`v0.2.0`、`v0.4.0`；后续正确性修复、工程精简与 Worker 场景模式位于 `v0.4.0` 之后的提交历史，未创建新的 Git Tag，也不声明 `v1.0.0` 已发布。
 - `v0.1`：历史 MVP 基线（初始五表、3 个只读工具、单 Worker 进程）。
 - `v0.1.1`：历史加固基线（失败步骤引用、审计脱敏、任务范围与真实模型验证）。
 - `v0.2`：结构化报告协议、事实引用、上下文预算、调用追踪与 15 例离线评测。
@@ -120,7 +120,8 @@ opsdesk-agent/
 │   └── seed/                     # 本地测试用户 seed
 ├── internal/
 │   ├── config/ db/ middleware/ handler/ service/ repo/ mq/ cache/
-│   ├── agent/                    # Loop、工具、facts、观测缺口、报告校验
+│   ├── agent/                    # Loop、execution、report、工具、facts、观测缺口、DemoMock
+│   ├── worker/                   # Worker 共享执行器、场景加载与 fixture/scenario 装配
 │   ├── scenario/                 # 合成场景、TaskScope、时序聚合
 │   ├── eval/                     # 离线评分与汇总
 │   └── knowledge/                # Markdown frontmatter 解析与章节切分
@@ -542,13 +543,11 @@ v0.2 事实引用严格性（防止自由文本 detail 绕过已存在事实的�
 - FactIndex 为 nil、Job/Attempt 作用域不匹配、目标步骤未登记、步骤状态异常或事实登记异常时，必须按 `ErrInvalidDiagnosisReport` 安全拒绝，不得降级为“该步骤没有 Facts”。失败步骤、未知步骤、越界 `step_no`，以及其他 Job/Attempt/步骤的 Fact 均不是有效引用。
 - 每一条 evidence 独立校验；任意一条非法证据导致整份报告拒绝，不得静默删除非法证据、自动猜测/补选 fact_id 或替模型选择某条事实。模型直接提交 `fact` 对象继续拒绝。
 - 有效 `fact_id` 引用仍由程序从本轮 FactIndex 回填原始 `Fact` 并生成 `detail`，模型提供的 `detail` 不得覆盖程序回填内容。允许的自由文本 `detail` 仅属于无事实步骤的步骤级引用，不产生 `Evidence.Fact`，不得被标记为已校验 Fact，也不能满足 `SUPPORTED` / `NO_ANOMALY` 对当前观测事实的要求。
-- `NO_ANOMALY` 同时保留 BUG-03 的未恢复观测缺口规则。`needs_human_confirmation` 等已有必要字段校验、整型转换边界与事实作用域保护继续保留。
+- `NO_ANOMALY` 同时保留下述未恢复观测缺口规则。`needs_human_confirmation` 等已有必要字段校验、整型转换边界与事实作用域保护继续保留。
 - DemoMockLLMClient 与 Eval mock 必须生成合法 v0.2 报告；DemoMock 根据实际工具观测结果中的结构化事实选择与诊断结论相关的证据，`diagnosis_status`、`cause_code`、`suspected_root_cause` 与引用事实保持一致。关键指标缺失、指标查询失败或实际值不支持异常时返回 `INCONCLUSIVE` / `insufficient_evidence`，不得仅凭服务名补造异常或健康结论；不得虚构事实、引用失败步骤、硬编码 `fact_id`、依赖 facts 数组顺序或直接读取 fixture/评测答案。
 - 本次收紧未重新调用真实模型评测，历史 C6 归档保持原样，不得宣称已获得新协议下的真实模型评测结果。
 
-历史报告读取兼容与新报告生成严格分离：历史数据库中已经存储的旧五字段 `diagnosis_jobs.result`、Job Report API 返回与 Redis 缓存命中/回源行为保持原样，不修改历史数据、不补造版本/状态/原因码或 fact ID，也不为历史读取重新引入新报告生成降级路径。历史终态 `diagnosis_jobs.result` 不迁移、不重写；该列为 PostgreSQL `JSONB`，它保留 JSON 值，但不保证保留写入时的空白或键顺序。缓存 miss 路径将数据库驱动返回的 JSONB 表示直接写入缓存并返回；缓存 hit 路径直接返回同一缓存字节，因此历史报告两种读取路径必须逐字节一致。
-
-验收条件：合法 v0.2 报告通过；旧五字段新报告被拒绝；三个协议字段任意缺失、空版本、未知版本、`null`、非法类型被拒绝；有事实步骤仅提交 detail（无论内容真伪）被拒绝；有效 fact_id 引用通过且 detail 由程序回填；同一报告混合有效 fact_id 与有事实步骤的非法 detail 整份拒绝；确实无事实的成功步骤 detail 在符合协议条件时通过；索引为空/作用域错误/未登记/失败步骤/越界步骤不得降级通过；失败步骤及跨 Job/Attempt 引用被拒绝；DemoMock 完整执行通过；Fixed Workflow 与 Agent 规则一致；BUG-03 缺口测试继续通过；历史旧报告读取与缓存命中/回源字节一致行为保持通过。
+验收条件：合法 v0.2 报告通过；旧五字段新报告被拒绝；三个协议字段任意缺失、空版本、未知版本、`null`、非法类型被拒绝；有事实步骤仅提交 detail（无论内容真伪）被拒绝；有效 fact_id 引用通过且 detail 由程序回填；同一报告混合有效 fact_id 与有事实步骤的非法 detail 整份拒绝；确实无事实的成功步骤 detail 在符合协议条件时通过；索引为空/作用域错误/未登记/失败步骤/越界步骤不得降级通过；失败步骤及跨 Job/Attempt 引用被拒绝；DemoMock 完整执行通过；Fixed Workflow 与 Agent 规则一致；观测缺口测试继续通过；历史旧报告读取与缓存命中/回源字节一致行为保持通过。
 
 `NO_ANOMALY` 的观测缺口规则（防止其他成功观测掩盖未恢复的查询失败）：
 
@@ -559,7 +558,7 @@ v0.2 事实引用严格性（防止自由文本 detail 绕过已存在事实的�
 - 辅助工具 `get_ticket`、`get_runbook`、`search_knowledge` 不属于当前观测工具；它们的失败不构成当前观测缺口，其事实也不能替代当前观测证据。
 - 不要求模型执行全部当前观测工具；只要至少有一条有效当前观测事实，且不存在未恢复的观测失败，`NO_ANOMALY` 可以通过。
 - Agent Loop 与 Fixed Workflow 必须使用同一套缺口跟踪与报告校验规则；不满足条件时沿用 `ErrInvalidDiagnosisReport` 与现有上层错误处理，不自动把模型报告改写成其他诊断结论。`SUPPORTED`、`SUSPECTED`、`INCONCLUSIVE` 原有规则不变，其中 `INCONCLUSIVE` 仍允许缺失观测。
-- 该机制只防止已知未恢复的观测查询失败被忽略，不能证明模型已调查所有潜在故障，也不能证明未查询的数据源正常；历史五字段报告、历史终态报告及缓存读取保持兼容。
+- 该机制只防止已知未恢复的观测查询失败被忽略，不能证明模型已调查所有潜在故障，也不能证明未查询的数据源正常；历史已存储五字段报告、历史终态报告及缓存读取保持兼容。
 
 验收条件：指标成功但日志超时且未重试的 `NO_ANOMALY` 被拒绝；相同查询超时后重试成功可恢复；不同服务或窗口成功不能清除原失败；重复调用拦截不改变缺口；合法空结果不误报失败；辅助工具失败不单独形成缺口；Fixed Workflow 与 Agent 拒绝规则一致；不同 Job/Attempt 不串扰；`INCONCLUSIVE`、`SUPPORTED`、`SUSPECTED` 与历史协议测试保持通过。
 
