@@ -217,3 +217,23 @@ func TestObservationModeDefaultsAndValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateLLMScriptedDemoRequiresCase001Scenario(t *testing.T) {
+	valid := Config{
+		LLMMode:         "scripted",
+		ObservationMode: ObservationModeScenario,
+		ScenarioID:      ScriptedDemoScenarioID,
+	}
+	if err := valid.ValidateLLM(); err != nil {
+		t.Fatalf("valid scripted demo rejected: %v", err)
+	}
+	for _, cfg := range []Config{
+		{LLMMode: "scripted", ObservationMode: ObservationModeFixture},
+		{LLMMode: "scripted", ObservationMode: ObservationModeScenario, ScenarioID: "case-002"},
+		{LLMMode: "scripted", ObservationMode: ""},
+	} {
+		if err := cfg.ValidateLLM(); err == nil || !strings.Contains(err.Error(), "LLM_MODE=scripted") {
+			t.Fatalf("ValidateLLM(%+v) error = %v, want explicit scripted config error", cfg, err)
+		}
+	}
+}

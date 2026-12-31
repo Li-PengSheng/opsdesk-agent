@@ -130,6 +130,41 @@ func (r *JobRepo) GetStatusByID(ctx context.Context, userID, jobID int64) (int16
 	return status, err
 }
 
+// ListByTicketID returns a bounded, stable newest-first page of jobs for one owned ticket.
+// The user_id predicates and ticket join keep ownership enforcement in SQL so foreign tickets
+// cannot produce an empty-looking list; persistence-internal fields are not selected here.
+func (r *JobRepo) ListByTicketID(ctx context.Context, userID, ticketID int64, limit, offset int) ([]DiagnosisJob, error) {
+	query := `SELECT j.id, j.ticket_id, j.status, j.attempt, j.max_attempts,
+	       j.error_message, j.created_at, j.updated_at
+FROM diagnosis_jobs AS j
+JOIN tickets AS t ON t.id = j.ticket_id AND t.user_id = j.user_id
+WHERE j.ticket_id = $1 AND j.user_id = $2 AND t.user_id = $2
+ORDER BY j.created_at DESC, j.id DESC
+LIMIT $3 OFFSET $4`
+	rows, err := r.pool.Query(ctx, query, ticketID, userID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	jobs := make([]DiagnosisJob, 0)
+	for rows.Next() {
+		var job DiagnosisJob
+		if err := rows.Scan(
+			&job.ID, &job.TicketID, &job.Status, &job.Attempt, &job.MaxAttempts,
+			&job.ErrorMessage, &job.CreatedAt, &job.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		job.UserID = userID
+		jobs = append(jobs, job)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return jobs, nil
+}
+
 // ClaimJob atomically claims only a pending job at the expected attempt. The status and attempt
 // predicates prevent delayed messages from starting a retry early; no matching row is pgx.ErrNoRows.
 func (r *JobRepo) ClaimJob(ctx context.Context, jobID int64, expectedAttempt int32, runToken string, leaseDuration time.Duration) (ClaimedJob, error) {

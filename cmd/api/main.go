@@ -101,6 +101,7 @@ func run() error {
 	v1.GET("/tickets", ticketHandler.List)
 	v1.GET("/tickets/:id", ticketHandler.GetByID)
 	v1.PATCH("/tickets/:id", ticketHandler.UpdateStatus)
+	v1.GET("/tickets/:id/jobs", jobHandler.ListByTicket)
 	v1.POST("/tickets/:id/diagnose",
 		middleware.DiagnoseRateLimit(redisLimiter, cfg.RateLimitDiagnoseUserPerMin, cfg.RateLimitDiagnoseGlobalPerMin),
 		jobHandler.SubmitDiagnosis,

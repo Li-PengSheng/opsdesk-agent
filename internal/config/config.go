@@ -14,6 +14,8 @@ const (
 	ObservationModeFixture = "fixture"
 	// ObservationModeScenario uses one server-configured synthetic scenario for Worker tool observations.
 	ObservationModeScenario = "scenario"
+	// ScriptedDemoScenarioID is the only scenario supported by LLM_MODE=scripted.
+	ScriptedDemoScenarioID = "case-001"
 )
 
 // Config holds process settings loaded from the environment. Password fields are
@@ -122,6 +124,13 @@ func (c Config) ValidateLLM() error {
 		}
 		if strings.TrimSpace(c.LLMModel) == "" {
 			return errors.New("missing LLM_MODEL")
+		}
+		return nil
+	case "scripted":
+		// The scripted client only drives the controlled case-001 six-tool demo; reject
+		// incompatible observation configuration at startup instead of silently falling back.
+		if c.ObservationMode != ObservationModeScenario || c.ScenarioID != ScriptedDemoScenarioID {
+			return errors.New("LLM_MODE=scripted requires OBSERVATION_MODE=scenario and SCENARIO_ID=case-001")
 		}
 		return nil
 	default:

@@ -62,6 +62,27 @@ func (s *JobService) GetByID(ctx context.Context, userID, jobID int64) (repo.Dia
 	return job, nil
 }
 
+// ListByTicketID returns the authenticated user's job history for one owned ticket.
+// It verifies ticket ownership first so a missing/foreign ticket is 404 rather than an empty list,
+// and applies the same page limits as the ticket list.
+func (s *JobService) ListByTicketID(ctx context.Context, userID, ticketID int64, limit, offset int) ([]repo.DiagnosisJob, error) {
+	if limit == 0 {
+		limit = 20
+	} else if limit < 0 || limit > 100 {
+		return nil, ErrInvalidInput
+	}
+	if offset < 0 {
+		return nil, ErrInvalidInput
+	}
+
+	if _, err := s.tickets.GetByID(ctx, userID, ticketID); errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	return s.jobs.ListByTicketID(ctx, userID, ticketID, limit, offset)
+}
+
 // ListSteps verifies job ownership before returning its audit records, so foreign jobs cannot look like empty lists.
 func (s *JobService) ListSteps(ctx context.Context, userID, jobID int64) ([]repo.JobStep, error) {
 	if _, err := s.GetByID(ctx, userID, jobID); err != nil {

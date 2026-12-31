@@ -18,6 +18,9 @@ type MockStep = func(
 // ErrMockScriptExhausted indicates that a scripted mock has no response left.
 var ErrMockScriptExhausted = errors.New("mock llm script exhausted")
 
+// DemoMockModel identifies the offline three-tool demo without implying a live provider.
+const DemoMockModel = "demo-mock"
+
 // MockLLMClient implements scripted test responses and a deterministic offline demo flow.
 type MockLLMClient struct {
 	mu       sync.Mutex
@@ -55,7 +58,22 @@ func (m *MockLLMClient) Chat(
 	}
 
 	if m.demo {
-		return m.demoChat(req)
+		response, err := m.demoChat(req)
+		if err != nil {
+			return ChatResponse{}, err
+		}
+		// Give mock calls a stable, identifiable trace model instead of an empty string.
+		if response.Model == "" {
+			response.Model = DemoMockModel
+		}
+		if response.FinishReason == "" {
+			if len(response.ToolCalls) > 0 {
+				response.FinishReason = "tool_calls"
+			} else {
+				response.FinishReason = "stop"
+			}
+		}
+		return response, nil
 	}
 
 	m.mu.Lock()

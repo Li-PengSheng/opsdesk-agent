@@ -30,3 +30,15 @@ func TestRunRejectsInvalidObservationConfigBeforeStartingWorker(t *testing.T) {
 		})
 	}
 }
+
+func TestRunRejectsIncompatibleScriptedDemoConfigBeforeStartingWorker(t *testing.T) {
+	t.Setenv("POSTGRES_PASSWORD", "test-postgres-password")
+	t.Setenv("RABBITMQ_DEFAULT_PASS", "test-rabbitmq-password")
+	t.Setenv("LLM_MODE", "scripted")
+	t.Setenv("OBSERVATION_MODE", "fixture")
+	t.Setenv("SCENARIO_ID", "")
+	err := run()
+	if err == nil || !strings.Contains(err.Error(), "LLM_MODE=scripted") {
+		t.Fatalf("run() error = %v, want explicit scripted config failure", err)
+	}
+}

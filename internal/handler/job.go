@@ -103,6 +103,53 @@ func parseJobID(c *gin.Context) (int64, bool) {
 	return jobID, true
 }
 
+// ListByTicket returns the owned ticket's diagnosis-job history as a safe public projection.
+func (h *JobHandler) ListByTicket(c *gin.Context) {
+	userID, ok := middleware.UserID(c)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	ticketID, ok := parseTicketID(c)
+	if !ok {
+		return
+	}
+
+	limit := 0
+	if rawLimit := c.Query("limit"); rawLimit != "" {
+		parsedLimit, err := strconv.Atoi(rawLimit)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid limit"})
+			return
+		}
+		limit = parsedLimit
+	}
+	offset := 0
+	if rawOffset := c.Query("offset"); rawOffset != "" {
+		parsedOffset, err := strconv.Atoi(rawOffset)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid offset"})
+			return
+		}
+		offset = parsedOffset
+	}
+
+	jobs, err := h.svc.ListByTicketID(c.Request.Context(), userID, ticketID, limit, offset)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	response := make([]jobResponse, 0, len(jobs))
+	for _, job := range jobs {
+		response = append(response, jobResponse{
+			ID: job.ID, TicketID: job.TicketID, Status: job.Status,
+			Attempt: job.Attempt, MaxAttempts: job.MaxAttempts, ErrorMessage: job.ErrorMessage,
+			CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt,
+		})
+	}
+	c.JSON(http.StatusOK, response)
+}
+
 // GetByID returns the authenticated user's public job status without internal request or snapshot fields.
 func (h *JobHandler) GetByID(c *gin.Context) {
 	userID, ok := middleware.UserID(c)

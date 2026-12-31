@@ -85,6 +85,8 @@ func run() error {
 			return agent.NewDemoMockLLMClient(ticketID), nil
 		case "openai":
 			return openAIClient, nil
+		case "scripted":
+			return agent.NewScriptedDemoLLMClient(ticketID)
 		default:
 			return nil, errors.New("unsupported LLM_MODE")
 		}
