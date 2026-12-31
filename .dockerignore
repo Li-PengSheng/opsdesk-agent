@@ -1,0 +1,25 @@
+.git
+.gitignore
+.dockerignore
+.aws
+.codex
+.agents
+.github
+
+.env
+.env.*
+.env.example
+
+bin
+coverage.out
+*.test
+
+# Keep only the runtime scenario observations in the build context; never ship
+# evaluation answers, historical results, knowledge fixtures, or the web app.
+web
+docs
+testdata/eval_specs.json
+testdata/expectations.json
+testdata/eval_results
+testdata/knowledge
+testdata/baselines

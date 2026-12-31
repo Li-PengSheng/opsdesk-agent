@@ -12,7 +12,7 @@ updated: 2026-12-31
 # OpsDesk — AI 智能工单与异步故障诊断平台（v0.4.0 规格说明书）
 
 > [!info] 文档定位
-> 本文档是 **OpsDesk（仓库名：`opsdesk-agent`）** 的开发规格唯一事实来源（Single Source of Truth；既记录现行约束，也保留历史演进上下文）。具体实现与验收以源码、测试和实验归档为准；主体功能已冻结，Step 1～3 工程收口已完成，Step 5 将旧静态工作台替换为 React + TypeScript + Vite + Tailwind CSS 前端工作台（见 6.21），并新增只读工单诊断历史接口与脚本化六工具演示模式（见 6.22）。连接仅使用现有 X-API-Key 鉴权，密钥只驻留页面内存；前端提供工单中心与诊断工作台，按最终成功 AttemptNo + step_no + fact_id 回溯证据。不改任务状态机、权限归属、消息协议与可靠性语义。
+> 本文档是 **OpsDesk（仓库名：`opsdesk-agent`）** 的开发规格唯一事实来源（Single Source of Truth；既记录现行约束，也保留历史演进上下文）。具体实现与验收以源码、测试和实验归档为准；主体功能已冻结，Step 1～3 工程收口已完成，Step 5 将旧静态工作台替换为 React + TypeScript + Vite + Tailwind CSS 前端工作台（见 6.21），并新增只读工单诊断历史接口与脚本化六工具演示模式（见 6.22）。Step 6 仅增加 Docker Compose 全系统交付、独立演示环境、Nginx 同源代理和迁移配置修复（见 6.23），不新增业务功能。连接仅使用现有 X-API-Key 鉴权，密钥只驻留页面内存；前端提供工单中心与诊断工作台，按最终成功 AttemptNo + step_no + fact_id 回溯证据。不改任务状态机、权限归属、消息协议与可靠性语义。
 > 无论是人类开发，还是交给 AI 编程助手（Cursor / Claude Code / Antigravity 等）辅助编码，**一律严格遵循本文档的选型、表结构、一致性契约与边界限制，禁止擅自扩展技术栈或过度设计。**
 
 ### 版本基线说明
@@ -52,7 +52,7 @@ updated: 2026-12-31
 | 缓存与限流 | Redis 8.2.x Extended (`redis/go-redis/v9` v9.23.0) | 接口限流 + 终态诊断报告 Cache-Aside 缓存 |
 | 消息队列 | RabbitMQ 4.4.2 (`rabbitmq/amqp091-go` v1.15.0) | 异步诊断任务分发 |
 | AI 能力 | OpenAI 兼容 Tool Calling API | 抽象为 `LLMClient` 接口，支持 Mock 测试 |
-| 部署运行 | Docker Compose | 一键拉起 PG + Redis + RabbitMQ（及可选服务） |
+| 部署运行 | Docker Compose | 开发依赖启动 PG + Redis + RabbitMQ；独立 `docker-compose.demo.yml` 提供全系统演示（见 6.23） |
 | 测试 | Go `testing` + 集成测试 | 覆盖核心并发、幂等、崩溃恢复与越权场景 |
 
 ### 版本基线（2026-12-17）
@@ -126,10 +126,13 @@ opsdesk-agent/
 │   ├── eval/                     # 离线评分与汇总
 │   └── knowledge/                # Markdown frontmatter 解析与章节切分
 ├── testdata/                     # 场景、知识库、评测答案与历史归档
-├── web/                          # Step 5 React + TypeScript + Vite + Tailwind CSS 前端
+├── web/                          # React + TypeScript + Vite + Tailwind CSS 前端与 Dockerfile/nginx.conf
 ├── docs/
-│   └── SPEC.md                   # 唯一正式规格（本文件）
-├── docker-compose.yml
+│   ├── SPEC.md                   # 唯一正式规格（本文件）
+│   └── DEVELOPMENT.md            # 本地开发与详细 curl/清理指南
+├── Dockerfile                    # 多阶段 Go 后端镜像（api/worker/migrate/seed）
+├── docker-compose.yml            # 本地开发/验收基础设施
+├── docker-compose.demo.yml       # 独立全系统演示环境
 ├── Makefile
 └── README.md
 ```
@@ -674,6 +677,36 @@ Worker 通过环境变量 `OBSERVATION_MODE` 选择观测来源：默认 `fixtur
 在保留既有 `LLM_MODE=mock`（DemoMock 三工具最小脚本）与 `LLM_MODE=openai` 行为的前提下，新增明确的本地脚本化演示模式：`LLM_MODE=scripted` 必须同时配置 `OBSERVATION_MODE=scenario` 且 `SCENARIO_ID=case-001`，不兼容配置在 Worker 启动阶段明确失败；不需要真实 API Key，不调用付费模型。脚本化模式实现仍复用 `agent.LLMClient` 接口、既有 Agent Loop、`toolStepExecutor`、`Registry.ExecuteAudited`、`FactIndex` 与真实 `StepRecorder`/`LLMCallRecorder`，不修改正式调度、租约、工具权限或观测缺口机制，不写数据库伪造结果。
 
 脚本仅驱动 `case-001` 的演示调用序列，数据全部来自真实工具返回：先通过 `get_ticket` 读取真实工单快照服务名，再依次查询根服务 `15m` 指标、日志、`24h` 发布、依赖与手册；根据依赖工具的真实输出选择下游服务查询日志，并从本次可用工具授权范围选择共享数据服务查询指标。最终报告由脚本从本轮实际工具消息中的 `facts` 动态选择事实并引用真实 `fact_id`/`step_no`，程序仍按既有规则回填原值。支持 `SUPPORTED / pool_exhausted` 时必须同时满足：连接池使用率事实来自本次成功执行、面向共享数据服务且服务一致的指标查询，Kind=`metric`、Name=`connection_pool_usage_percent`，数值合法且达到阈值；下游日志事实来自本次成功执行、面向已发现下游服务的日志查询，服务一致、Kind=`log_group`、Name=`error_group`，具备合法结构和正数 count，实际 pattern 与连接池等待/超时相关（需遍历该次查询的全部日志组，不能只看第一项）。无关日志、错误服务来源的连接池事实、下游日志缺失或无效、任一关键观测工具失败、或证据不足时，一律返回 `INCONCLUSIVE / insufficient_evidence`，文本不得声称未发生的连接等待异常。不得读取 `eval_specs.json`、标准答案、场景根因标签，不硬编码 `s8_f1`、99%、164 次等观测结果，不绕过 Registry/审计。数值解析仅按标准 JSON 解码实际产生的 `float64` 路径处理。每个响应记录清晰可辨的模型名（如 `scripted-scenario-demo`），前端据此标注为“脚本化演示”，不得宣称为真实 AI 自主诊断。
+
+### 6.23 Step 6：Docker Compose 全系统交付与演示环境
+
+Step 6 只做工程交付与部署配置，不新增业务接口、数据表、消息类型或前端页面。现有 `docker-compose.yml` 继续只用于本地开发与集成/验收测试，默认端口与数据卷保持不变；新增独立完整的 `docker-compose.demo.yml` 承载全系统演示，不复用开发环境 Volume、Network、队列或 `.env`。
+
+**Compose 服务与隔离**：
+- 固定 project name 为 `opsdesk-demo`（Makefile 可通过 `DEMO_PROJECT` 覆盖测试项目名）；不使用固定 `container_name`。演示环境拥有独立 Compose Network、PostgreSQL 数据卷 `demo_pg18`、RabbitMQ 数据卷 `demo_mq44` 与独立 Redis 实例；默认仅 `web` 发布宿主机端口 `127.0.0.1:${DEMO_HTTP_PORT:-8080}:80`，PostgreSQL/Redis/RabbitMQ/API/Worker/init 不映射宿主端口。
+- 七个服务：`postgres`（`postgres:18.7`，healthcheck `pg_isready`）、`redis`（`redis:8.2` 固定 digest，healthcheck `redis-cli ping`）、`rabbitmq`（`rabbitmq:4.4.2-management`，healthcheck `rabbitmq-diagnostics -q ping`）、`init`（一次性迁移 + Seed）、`api`、`worker`、`web`（Nginx + React 正式构建产物）。
+- 依赖使用 Compose 条件而非固定 sleep：`init` 等待 `postgres` healthy；`api` 等待 `postgres`、`redis` healthy 且 `init` `service_completed_successfully`；`worker` 等待 `postgres`、`redis`、`rabbitmq` healthy 且 `init` `service_completed_successfully`；`web` 等待 `api` healthy。`init` 使用 `restart: "no"`，顺序执行 `/app/migrate up && /app/seed`，任一步失败以非零退出并阻止 API/Worker/Web 启动；成功退出码 0 不得被 `make demo` 误报为失败。`init` 正常退出后保留容器记录供检查退出码。
+- 容器内服务地址显式配置：`HTTP_ADDR=0.0.0.0:8080`（API 仅在 Compose 内部网络和 Nginx 上游可达）、`POSTGRES_HOST=postgres`、`POSTGRES_PORT=5432`、`RABBITMQ_HOST=rabbitmq`、`REDIS_ADDR=redis:6379`；不得在容器内用 `127.0.0.1` 访问其他服务。
+- API 与 Worker 保留现有 SIGINT/SIGTERM 优雅停机/ drain 行为，运行镜像以 exec 形式直接启动 Go 二进制作为 PID 1；Compose 为 `api` 与 `worker` 设置 `stop_grace_period: 20s`，覆盖既有 10s shutdown/drain 宽限期与资源清理。API healthcheck 使用镜像内实际存在的命令访问 `/healthz`；Worker 不伪造 `/healthz` 或管理接口。Worker 启动失败时通过 `docker compose logs worker` 可看到脱敏原因。
+
+**后端镜像与迁移**：
+- 根目录 `Dockerfile` 使用多阶段构建：`golang:1.27.5` 构建阶段基于 `go.mod`/`go.sum` 缓存依赖，再复制 `cmd`、`internal`，以 `CGO_ENABLED=0` 产出 `api`、`worker`、`migrate`、`seed` 四个二进制；`alpine:3.22` 运行阶段仅包含二进制、CA 证书、`db/migrations` 与 `testdata/scenarios`，以非 root 用户运行，不携带 Go 工具链或构建缓存。`.dockerignore` 与 Dockerfile 显式复制路径共同保证 `.env*`、`.git`、`testdata/eval_specs.json`、`testdata/expectations.json`、评测结果、知识库与前端源码不进入后端镜像。
+- `cmd/migrate` 改为复用 `internal/config` 的 `POSTGRES_HOST`/`POSTGRES_PORT`/`POSTGRES_USER`/`POSTGRES_DB`/`POSTGRES_PASSWORD` 配置与 URL 编码逻辑，生成 `pgx5://` 迁移 DSN；密码通过进程环境 `PGPASSWORD` 传入，不写入 DSN 或日志，兼容已有 `up`/`down` 语义与 `migrate.ErrNoChange`。迁移只依赖 PostgreSQL 与配置读取，不要求 LLM、RabbitMQ、Redis 或其他服务可用；本地默认仍为 `127.0.0.1:5432`。
+- `cmd/seed` 保持 `INSERT ... ON CONFLICT (username) DO NOTHING`，重复执行不新增同名用户、不轮换已有用户密钥、不删除工单或历史任务、不重置队列。
+
+**前端镜像与 Nginx**：
+- `web/Dockerfile` 多阶段构建：`node:24.22.3-alpine` 执行 `npm ci` 与 `npm run build`；运行阶段 `nginx:1.31.10-alpine` 仅复制 `dist` 与 `web/nginx.conf`，不使用 Vite dev/preview。`web/.dockerignore` 排除 `node_modules`、`dist`、`.env*`。
+- Nginx 同源代理 `/api/` 到 `http://api:8080/api/`、`/healthz` 到 `http://api:8080/healthz`，保持原路径与 `X-API-Key`、`Idempotency-Key`、`Content-Type` 等请求头正常传递；访问日志不记录请求头或认证密钥；不配置跨域 CORS。
+- SPA history fallback 支持 `/`、`/tickets`、`/tickets/:ticketId/jobs/:jobId` 直接打开和刷新；不存在的 `/api/...` 由代理返回 API 自身 401/403/404/409/429/500/503 等状态，不改写为 `index.html`；`/healthz` 始终代理；不存在的静态资源明确返回 404。带内容哈希的 `/assets/` 长期缓存（`immutable`），`index.html` 禁止长期强缓存；认证 API、报告与 Trace 响应不通过 Nginx 缓存。
+
+**演示凭据与默认脚本化保护**：
+- 仓库根目录 `.env.demo`（已被 `.gitignore` 与 `.dockerignore` 忽略）与用户开发 `.env` 物理分离；首次 `make demo` 在 `.env.demo` 不存在时使用 `openssl rand -hex` 生成随机 PostgreSQL 密码、RabbitMQ 密码、Alice 与 Bob API Key，`umask 077` 写入且权限为 600。已存在的 `.env.demo` 不覆盖、不轮换。
+- 若演示 project 已存在 Volume（例如 `com.docker.compose.project=opsdesk-demo` 标签或既有数据卷）但 `.env.demo` 缺失，`make demo` 必须报错退出并说明恢复或彻底清理独立演示数据的方式，禁止静默生成新凭据后声称正常，禁止自动删除演示 Volume。`make demo-key` 仅在用户主动执行时读取并显示指定用户（默认 alice，可用 `DEMO_USER=bob`）的本地演示 API Key，不写入日志或文档。
+- `docker-compose.demo.yml` 中 Worker 的 `LLM_MODE=scripted`、`OBSERVATION_MODE=scenario`、`SCENARIO_ID=case-001` 为字面固定值，不通过 `${LLM_MODE}` 等继承 Shell 或开发 `.env`，且不向 Worker/API 注入 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`；默认演示不调用收费 LLM。真实模型需用户另行显式配置启动，不属于 `make demo` 默认路径。
+
+**Makefile 入口**：
+- 保留现有 `env`、`init`、`up`、`down`、`migrate`、`rollback`、`seed`、`api`、`worker`、`web-dev`、`web-check`、`check`、`integration`、`acceptance` 等开发/测试目标及其行为；演示目标不得启动或消费本地开发/验收队列与数据库。
+- 新增最小命令集：`make demo`（检查 Docker/Compose/OpenSSL/curl、初始化 `.env.demo`、构建镜像、启动七服务并等待健康、核对 init 退出码 0、验证 Web/healthz/未认证 API 401，输出访问地址与下一步但不输出凭据）、`make demo-key`、`make demo-ps`、`make demo-logs`、`make demo-down`（停止并移除演示容器，保留数据卷与 `.env.demo`）。不提供默认无确认删除数据的重置目标；彻底清理仅在文档说明影响范围与数据丢失风险。
 
 ---
 

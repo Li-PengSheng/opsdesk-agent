@@ -1,147 +1,130 @@
 # OpsDesk
 
-OpsDesk 是一个用 Go 编写的工单与异步故障诊断项目：用户通过 HTTP 提交运维工单，服务端将诊断任务写入 PostgreSQL 与 Transactional Outbox，经 RabbitMQ 投递给 Worker；Worker 中的只读 Agent 在受控范围内调用查询工具，记录每一步审计与模型调用，并生成带 `fact_id` 证据引用的严格 v0.2 JSON 报告与时间线。当前工具数据来自合成观测（内置 fixture 或服务端配置的场景），支持离线 Mock 与 OpenAI 兼容模型，不连接真实生产监控。
+OpsDesk 是一个用 Go 编写的工单与异步故障诊断系统：React 工作台提交运维工单，Go API 将诊断任务写入 PostgreSQL 与 Transactional Outbox，经 RabbitMQ 投递给 Worker；Worker 在只读白名单工具与严格预算内执行 Agent Loop，记录步骤、模型调用与 Trace，并生成带 `fact_id` 证据引用的 v0.2 诊断报告。仓库同时提供一条命令启动完整容器化演示环境。
 
-- React 诊断工作台位于 `web/`：先启动 API 和 Worker，再在 `web/` 运行 `npm ci && npm run dev`，打开 http://127.0.0.1:5173，输入本地测试用户 API Key 即可在浏览器中创建工单、提交诊断、查看 Trace 并点击报告证据回到对应事实。切换观测模式前先停止原 Worker，避免混用队列。
-- 开发规格：[docs/SPEC.md](docs/SPEC.md)
-- 架构与设计决策：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- 后续计划与历史记录：[docs/ROADMAP.md](docs/ROADMAP.md)
-- 交互式原理演示：[docs/playground.html](docs/playground.html)
+> 默认演示是**明确的本地脚本化模式**（`LLM_MODE=scripted`、`OBSERVATION_MODE=scenario`、`SCENARIO_ID=case-001`），观测数据来自合成场景，不调用收费 LLM，也不代表真实 AI 自主决策效果。PostgreSQL、Redis、RabbitMQ、Outbox、Worker 租约与六工具链路均为真实执行。
+
+## 界面截图
+
+以下截图来自本地 React 工作台连接真实 Go API / Worker 的运行页面，不包含真实 API Key 或私人数据。
+
+| 工单中心 | 诊断工作台（Trace 与报告） |
+| --- | --- |
+| ![工单中心](docs/screenshots/01-tickets.png) | ![诊断工作台](docs/screenshots/03-workbench-1440.png) |
+
+![点击证据定位步骤与事实](docs/screenshots/04-evidence-highlight.png)
 
 ## 系统架构
 
 ```mermaid
 flowchart LR
-    U[React Web / curl] -->|X-API-Key| API[cmd/api HTTP API]
-    API -->|用户/工单/任务/Outbox| PG[(PostgreSQL 18.7)]
-    API --> RD[(Redis 限流/报告缓存)]
-    PG -->|SKIP LOCKED 认领 Outbox| PUB[OutboxPublisher]
-    PUB -->|Publisher Confirm| MQ[RabbitMQ]
-    MQ -->|Manual Ack| CON[JobConsumer]
-    CON --> WORKER[Worker + internal/worker.Executor]
-    WORKER --> AGENT[Agent Runtime<br/>Loop / Registry / StepRecorder]
-    AGENT --> TOOLS[只读工具<br/>fixture 3 工具 / scenario 6 工具]
-    TOOLS -->|合成观测| AGENT
-    AGENT -->|步骤/模型调用/报告| PG
+    U[浏览器 React 19 工作台] -->|同源 /api /healthz| N[Nginx 正式构建与反向代理]
+    N -->|X-API-Key / Idempotency-Key| API[cmd/api Gin HTTP]
+    API --> RD[(Redis<br/>限流 / 报告缓存)]
+    API --> PG[(PostgreSQL 18.7<br/>用户 / 工单 / 任务 / Outbox)]
+    PG -->|SKIP LOCKED 租约认领| PUB[OutboxPublisher]
+    PUB -->|Publisher Confirm| MQ[RabbitMQ 4.4]
+    MQ -->|Manual Ack / 原子抢占| CON[JobConsumer + Worker]
+    CON --> AGENT[Agent Loop<br/>六工具 / 事实引用 / 审计]
+    AGENT -->|步骤 / 模型调用 / 报告| PG
     PG --> API
-    EVAL[cmd/eval Fixed/Agent 15 例] -.-> SC[合成 Scenario 与独立评分]
-    KB[internal/knowledge<br/>pg_trgm 检索] -.->|独立模块，未接入 Worker| AGENT
+    INIT[init: migrate up && seed] --> PG
+    subgraph Docker["独立演示环境 docker-compose.demo.yml / opsdesk-demo"]
+        PG
+        RD
+        MQ
+        INIT
+        API
+        CON
+        N
+    end
 ```
 
-## 核心设计
+## 核心技术亮点
 
-- **幂等提交与事务 Outbox**：`(user_id, idempotency_key)` 唯一约束仲裁并发提交；锁用户工单并保存不可变快照，任务、Outbox 事件与状态更新在同一 PostgreSQL 事务提交。Publisher 在事务外发布并在 Confirm 后按 `publish_token` 栅栏更新状态，投递语义为 at-least-once。
-- **多实例抢占、租约与恢复**：Outbox 使用 `FOR UPDATE SKIP LOCKED` 加发布租约；Consumer 以 `status + attempt` 原子抢占并持有 `run_token + lease_until`，步骤、模型调用、完成/失败/重试写入均受同一栅栏保护。租约过期由 Reaper 恢复；MQ 连接整体失败时只重试当前事件并批量释放未尝试事件，避免逐条重复拨号；Consumer 停机先停止投递，再在宽限期内 drain。
-- **受控工具与预算**：只读白名单工具按任务范围绑定服务；`TaskScope` 取“授权服务 ∩ 2 跳拓扑可达服务”，共享数据源仅允许聚合指标与手册查询。每轮最多 10 次工具/10 次模型请求、45s 总超时、16 KiB 工具输出与上下文预算；非法参数、未知工具和重复调用有固定错误脱敏与审计边界。
-- **事实引用与严格报告**：成功工具输出由程序提取 `facts` 并注入固定 `fact_id`；模型只提交 `step_no + fact_id`，程序校验 `(job, attempt, step, fact)` 作用域、回填原始值与 `detail`。v0.2 报告强制 `report_version="v0.2"`、`diagnosis_status`、`cause_code` 与证据规则；失败步骤不可引用，`NO_ANOMALY` 不得忽略未恢复观测失败；历史已存旧报告只读兼容、不改写。
-- **Fixed 与 Agent 对照**：两者共享工具执行、脱敏、事实附加、审计与报告校验（`internal/agent/execution.go`、`report.go`），仅调度方式不同；`cmd/eval` 用 15 个合成案例对比固定六步流程与动态 Agent，运行时不向模型暴露场景 ID 或评分答案。
+- **事务幂等与 Transactional Outbox**：`(user_id, idempotency_key)` 唯一约束仲裁并发提交；锁工单并保存不可变快照，任务、Outbox 事件与状态更新同事务提交。Publisher 在事务外发布，Confirm 后按 `publish_token` 栅栏标记；语义为 at-least-once。
+- **多实例抢占、租约与恢复**：Outbox 使用 `FOR UPDATE SKIP LOCKED` 与发布租约；Consumer 以 `status + attempt` 原子抢占并持有 `run_token + lease_until`，步骤、模型调用与终态写入均受同一栅栏保护；Reaper 按过期租约恢复，Consumer 停机先停止投递再限时 drain。
+- **受控只读 Agent**：最多 10 次工具调用 / 10 次模型请求、45 秒总超时、16 KiB 工具输出上限；六工具场景模式按任务范围授权，只读白名单 + 参数校验 + 审计脱敏。
+- **事实与严格报告**：程序从工具输出提取 `facts` 并注入固定 `fact_id`，模型只提交 `step_no + fact_id`，由程序回填原值与 `detail`；v0.2 报告强制校验状态、原因码、证据与观测缺口，禁止跨 Attempt/失败步骤/伪造事实。
+- **可靠降级**：Redis 故障时普通接口降级为有界内存限流、报告回源 PostgreSQL；`POST diagnose` fail-closed 返回 503。Web 与 API 同源代理，不开放任意来源 CORS。
+- **可复现交付**：多阶段 Go 与前端镜像、非 root 运行、独立演示 Compose project / Network / Volume / 随机凭据，以及 Nginx SPA history fallback 与缓存策略。
 
-## 快速开始
+## Docker Compose 快速启动
 
-环境基线：Go `1.27.5`、PostgreSQL `18.7`、Redis `8.2`、RabbitMQ `4.4.2`（Docker Compose），以及 GNU Make、Bash、OpenSSL、`curl`、`jq`。默认端口均绑定 `127.0.0.1`。
+宿主只需要 **Docker、Docker Compose v2、GNU Make**，以及基础工具 **OpenSSL、curl**；不需要安装 Go、Node、npm、PostgreSQL、Redis 或 RabbitMQ。首次构建需要网络拉取基础镜像与前端 npm 依赖。
 
 ```sh
-# 仓库根目录执行：生成 .env（随机本地密钥）、启动依赖容器并迁移
-make init
-make seed
-docker compose ps
+git clone https://github.com/Li-PengSheng/opsdesk-agent.git
+cd opsdesk-agent
+make demo
+make demo-key
 ```
 
-终端 A 启动 API：
+然后打开 <http://127.0.0.1:8080>，点击「连接 API Key」，粘贴 `make demo-key` 在当前终端输出的本地演示密钥。密钥保存在本地 `.env.demo`，重启时保持有效；不要将 `.env.demo` 或密钥提交到 Git、分享给他人或写入截图、日志与聊天记录。
+
+`make demo` 会：
+
+1. 在 `.env.demo` 不存在时用 `openssl rand` 生成随机 PostgreSQL 密码、RabbitMQ 密码与 Alice/Bob API Key，并以 `umask 077`（权限 600）保存；已有文件不会被覆盖。
+2. 构建 Go 后端镜像（`api`、`worker`、`migrate`、`seed`）与 React 正式产物 Nginx 镜像。
+3. 以独立 project `opsdesk-demo` 启动 `postgres`、`redis`、`rabbitmq`、`init`、`api`、`worker`、`web` 七个服务；健康检查就绪后运行 `init`（`migrate up && seed`），成功后退出。
+4. 等待健康检查，核对 `init` 退出码为 0，并验证 Web、`/healthz` 与未认证 API 返回 401。
+5. Worker 固定使用 `LLM_MODE=scripted`、`OBSERVATION_MODE=scenario`、`SCENARIO_ID=case-001`，不会继承开发 `.env` 或 Shell 中的 OpenAI 配置，不发起收费请求。
+
+常用命令：
 
 ```sh
-make api
+make demo-ps                  # 查看演示系统状态
+make demo-logs                # 查看全部演示服务日志；可加 SERVICE=worker
+make demo-key                 # 显示默认 alice 的本地演示 API Key
+make demo-key DEMO_USER=bob   # 显示 bob 的本地演示 API Key
+make demo-down                # 停止并移除演示容器，保留演示数据卷与 .env.demo
 ```
 
-终端 B 启动默认 fixture Mock Worker。注意 Makefile 的 `make worker` 会在内部重新 `source .env`，可能覆盖调用前设置的变量；为避免 `.env` 中的 `LLM_MODE=openai` 或其他模式被意外使用，直接先加载 `.env`、再显式覆盖为 Mock：
+- 默认入口为 `127.0.0.1:8080`；如端口被占用，使用 `export DEMO_HTTP_PORT=18080` 后执行同一组 `make` 命令即可，不会自动停止或占用已有服务。
+- 重复执行 `make demo` 复用构建缓存、凭据与数据卷，不会重复创建用户、删除工单、轮换密钥、重置历史任务或清空队列。
+- 若演示数据卷已存在但 `.env.demo` 丢失，`make demo` 会报错并说明恢复/清理方式，不会静默覆盖密钥或自动删除数据卷。
+- 仅使用 `docker-compose.yml` 的原有开发/验收流程（`make init`、`make up`、`make acceptance`）保持独立，不会启动演示 Worker，也不会消费开发或验收队列。
+- 彻底清理演示数据的方法与风险见 [本地开发与详细验证指南](docs/DEVELOPMENT.md#彻底清理演示环境会删除演示数据)。
 
-```sh
-set -a; . ./.env; set +a
-OBSERVATION_MODE=fixture LLM_MODE=mock go run ./cmd/worker
-```
+## 一次完整诊断操作流程
 
-终端 C 启动 React 前端（Vite 将 `/api` 与 `/healthz` 代理到 `http://127.0.0.1:8080`；首次需 `npm ci`）：
+1. 在终端执行 `make demo-key`，复制当前终端显示的 Alice 本地演示密钥。
+2. 浏览器打开 <http://127.0.0.1:8080>，点击「输入 API Key 并连接」，粘贴密钥（密钥仅保存在页面内存）。
+3. 在「工单中心」点击「新建工单」，选择 **case-001 gateway-api 场景工单** 模板（服务名 `gateway-api`），点击「创建并诊断」。
+4. 进入 `/tickets/:ticketId/jobs/:jobId` 诊断工作台，等待任务从 `PENDING` → `RUNNING` → `SUCCEEDED`；报告显示 `SUPPORTED / pool_exhausted`。
+5. 工作台时间线展示真实执行的 **17 个 Trace 事件**：8 个工具步骤、覆盖 6 种工具、9 次脚本化模型调用；右侧证据包含 Step 8 `s8_f1`（`postgres` 连接池使用率 `99%`）与 Step 7 `s7_f1`（`order-service` 日志错误组 `db connection pool wait timeout`，`164` 次）。
+6. 点击证据卡片，中栏自动筛选工具步骤、展开并高亮对应 Step 与 `fact_id`；刷新工作台 URL 后重新输入 API Key 可从真实 API 恢复工单、任务、Trace 与报告。
+7. 确认诊断结果后，在左侧点击「人工确认关闭工单」并再次确认，工单变为 `RESOLVED`；已关闭工单不能再次诊断（409），已有任务报告仍可读取。
 
-```sh
-cd web
-npm ci
-npm run dev
-```
+脚本化演示只驱动 `case-001` 的调用序列，全部观测来自工具返回与合成场景文件；它不是生产监控，也不是真实模型自主诊断。
 
-浏览器打开 http://127.0.0.1:5173 ，点击「连接 API Key」并输入 `.env` 中的 `SEED_API_KEY_ALICE` 或 `SEED_API_KEY_BOB`。密钥仅保存在当前页面内存，刷新后需重新输入；页面 URL 中的工单/任务 ID 会在重新连接后通过真实 API 恢复。
+## 关键验证结果与边界
 
-也可以继续用 curl 提交一条最小工单并查询报告（不会自动关闭工单）：
+| 类别 | 已验证结果 | 说明/限制 |
+| --- | --- | --- |
+| 容器化全链路（Step 6） | 真实浏览器 → Nginx → API → PostgreSQL/Outbox → RabbitMQ → Worker → 六工具 → 报告/Trace/证据定位；8 工具步骤、6 种工具、9 次脚本化模型调用、17 个 Trace 事件 | 使用独立演示 project 与临时凭据；观测来自 `case-001` 合成场景，不代表真实模型效果 |
+| 容器生命周期与隔离 | 重复 `make demo` 保留 2 个演示用户与既有工单/报告；`make demo-down` 后重启数据仍在；API 与 Worker SIGTERM 退出码 0；演示与开发 Compose 的 Network/Volume/队列隔离 | 本地 Docker 演示，不代表生产集群或高可用部署 |
+| 自动化回归 | `make check`、`make integration`、`make acceptance`、`npm ci && npm run lint && npm run build` 通过；验收覆盖幂等、Outbox 租约、Worker 租约恢复、优雅停机、越权与 Redis/MQ 故障降级 | acceptance 使用真实依赖与 Mock/脚本化模型，不调用真实 LLM |
+| 历史 Mock Eval | Fixed/Agent 各执行 15 例 | 仅验证评测链路；静态 `INCONCLUSIVE` Mock 不构成质量成绩 |
+| 历史真实模型评测（C6） | 15 例（dev 10 / holdout 5），历史 `deepseek-flash` 配置：R2 严格根因 Agent `6/9` vs Fixed `2/9`，必要事实召回 `23/27` vs `4/27` | 旧协议、旧预算不一致，当前版本未复测；见 [c6-eval-report.md](docs/c6-eval-report.md) |
+| 历史多实例压测（E5） | 单进程 1/2/4 组逻辑 Worker、各 60 任务：9.36 / 17.81 / 31.42 jobs/s，测试范围 0 失败 / 0 重复有效执行 | 本机 PG/RabbitMQ + 固定 200ms 模拟执行器，不是多主机或真实 LLM 吞吐；见 [e5-benchmark-report.md](docs/e5-benchmark-report.md) |
+| 知识检索基线 | 8 条自编正例查询 Recall@3 `8/8`、MRR `0.938` | 小型自编语料、`pg_trgm` 关键词检索；知识库是独立辅助模块，未接入默认 Worker |
 
-```sh
-set -a; . ./.env; set +a
-BASE="http://127.0.0.1:8080"
-TICKET_ID=$(curl -sS -X POST "$BASE/api/v1/tickets" \
-  -H "X-API-Key: $SEED_API_KEY_ALICE" -H 'Content-Type: application/json' \
-  -d '{"title":"worker oom","description":"gpu memory full","service_name":"inference-worker","priority":1}' \
-  | jq -er '.id')
-JOB_ID=$(curl -sS -X POST "$BASE/api/v1/tickets/$TICKET_ID/diagnose" \
-  -H "X-API-Key: $SEED_API_KEY_ALICE" -H "Idempotency-Key: $(openssl rand -hex 16)" \
-  | jq -er '.id')
-for _ in $(seq 1 30); do
-  STATUS=$(curl -sS "$BASE/api/v1/jobs/$JOB_ID" -H "X-API-Key: $SEED_API_KEY_ALICE" | jq -er '.status')
-  if [ "$STATUS" = 2 ] || [ "$STATUS" = 3 ]; then break; fi
-  sleep 2
-done
-echo "TICKET_ID=$TICKET_ID JOB_ID=$JOB_ID STATUS=$STATUS"
-curl -sS "$BASE/api/v1/jobs/$JOB_ID/report" -H "X-API-Key: $SEED_API_KEY_ALICE" \
-  | jq '{report_version, diagnosis_status, cause_code, evidence}'
-```
+边界说明：
 
-可用 `GET /api/v1/jobs/$JOB_ID/steps` 与 `/trace` 查看工具审计与共享 `event_seq` 时间线；`GET /api/v1/tickets/$TICKET_ID/jobs` 按创建时间倒序查询该工单的历史诊断任务（支持 `limit`/`offset`，只返回安全投影字段）。需要人工确认后，才通过 `PATCH /api/v1/tickets/$TICKET_ID` 发送 `{"status":2}` 关闭工单。
+- 观测数据为合成 fixture / Scenario，未接入真实 Prometheus、日志、Kubernetes 或生产监控。
+- 工具只读；系统不执行自动运维修复，也不自动关闭工单，业务处置仍由人工确认。
+- 默认演示是脚本化演示，不是真实模型自主决策；真实 `LLM_MODE=openai` 仅为显式另行配置的能力，需要用户自行承担费用并复核结果。
+- `LLM_MODE=scripted` 只支持 `case-001`；同一队列不应混用不同观测/场景配置的 Worker。
+- 本地 Docker Compose 演示不代表生产集群部署，不包含 Kubernetes、服务网格或监控栈。
 
-## 完整六工具调查演示
+## 开发与详细文档
 
-现有 `testdata/scenarios/case-001.json` 的根服务为 `gateway-api`。启动受控场景 Worker：
+- 架构与设计决策：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 开发规格（唯一事实来源）：[docs/SPEC.md](docs/SPEC.md)
+- 迭代计划、历史实验与进度记录：[docs/ROADMAP.md](docs/ROADMAP.md)
+- 本地开发、手动启动、长 `curl`/`jq` 流程与清理说明：[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)
+- 交互式原理演示：[docs/playground.html](docs/playground.html)
+- 历史实验报告：[C6 评测](docs/c6-eval-report.md)、[B5 对照](docs/b5-fixed-vs-agent-comparison.md)、[E5 压测](docs/e5-benchmark-report.md)、[真实模型验证](docs/real-model-verification.md)
 
-```sh
-set -a; . ./.env; set +a
-OBSERVATION_MODE=scenario SCENARIO_ID=case-001 LLM_MODE=scripted go run ./cmd/worker
-```
-
-此时在前端或 curl 提交 `service_name="gateway-api"` 的真实工单即可走场景模式。`LLM_MODE=scripted` 是明确的本地脚本化演示模式（模型名记为 `scripted-scenario-demo`，前端标注为「脚本化演示」），只支持 `case-001`，不调用真实付费模型，也必须配置 `OBSERVATION_MODE=scenario` 与 `SCENARIO_ID=case-001`，不兼容配置会在 Worker 启动时失败。它复用真实 Agent Loop、六工具 Registry、FactIndex、StepRecorder/LLMCallRecorder 与租约栅栏，按真实工具结果动态选择报告证据；关键观测缺失时保守输出 `INCONCLUSIVE`。它不代表真实 AI 自主诊断效果。
-
-约束与边界：
-
-- 场景只从服务端固定目录 `testdata/scenarios` 加载单一配置 ID；非法/缺失配置会启动失败，不会回退 fixture；工单根服务不匹配时任务以安全、不可重试错误失败。
-- Worker 仍使用真实 JobID、TicketID、TicketSnapshot、AttemptNo 与租约身份；每次任务创建独立 `TaskScope`、六工具 Registry、事实索引与审计状态，不暴露评测答案。
-- 原有 `LLM_MODE=mock`（DemoMock 只执行最小的 `get_ticket → 指标 + 手册` 三工具脚本）与 `LLM_MODE=openai` 保持兼容；当前版本没有重新验证真实模型效果，完整六工具链路由脚本化模式与端到端验收验证。
-
-完整六工具异步验收（真实 PostgreSQL + RabbitMQ + Redis，隔离 schema，脚本化模型）：
-
-```sh
-set -a; . ./.env; set +a
-go test -tags=integration -race -count=1 \
-  -run '^TestAcceptance_WorkerScenarioHTTPEndToEnd$|^TestAcceptance_WorkerScenarioJobIsolationAndFixtureMode$' \
-  -v ./internal/acceptance
-```
-
-该验收中的 `case-001` 真实执行结果：8 个工具步骤、覆盖 6 种工具、9 次脚本化模型请求、17 个 Trace 事件。报告为 `SUPPORTED / pool_exhausted`，引用 `postgres` 的 `connection_pool_usage_percent=99%`（step 8，`s8_f1`）与 `order-service` 的日志错误组 `db connection pool wait timeout`（count 164，step 7，`s7_f1`），引用均可回溯到持久化步骤输出。该数值来自单个受控合成案例，不是生产事故数据，也不是模型准确率。
-
-## 测试与实验
-
-前端本地检查在 `web/` 执行：`npm ci && npm run lint && npm run build`（TypeScript strict 类型检查 + Vite 构建 + ESLint）。后端检查仍为 `make check`、`make integration`、`make acceptance`。
-
-| 类别 | 结果 | 原始依据 | 版本/模式与限制 |
-|---|---|---|---|
-| 当前工程测试 | `make check`、`make integration`、`make acceptance` 通过；acceptance 为真实依赖 `-race` | 本仓库测试与 [Makefile](Makefile)；`internal/acceptance/worker_scenario_test.go` | 当前工作树；Mock/脚本化模型，不代表真实模型效果 |
-| 当前六工具场景验收 | 8 步、6 工具、9 次模型调用、17 个 Trace 事件；`postgres` 连接池 99%，`order-service` 等待超时 164 次 | `internal/acceptance/worker_scenario_test.go` | 当前版本 `case-001`，隔离 schema，受控合成数据 |
-| 当前 Mock Eval | Fixed/Agent 各执行 15 例 | `go run ./cmd/eval -mode=fixed\|agent -split=all -llm=mock` | 仅验证评测链路；静态 `INCONCLUSIVE` Mock 不构成质量成绩 |
-| 历史真实模型评测（C6） | 15 例（dev 10 / holdout 5）；R2 严格根因 `Agent 6/9` vs `Fixed 2/9`，必要事实召回 `23/27` vs `4/27` | [c6-eval-report.md](docs/c6-eval-report.md)、`testdata/eval_results/*.json` | 历史 `deepseek-flash` 配置；协议与预算早于 Step 1/2，R2 两组预算不一致，未在当前版本复测 |
-| 历史 Fixed/Agent 对照（B5） | 3 例 6 组；动态 Agent 在 `case-001/003` 下钻成功，`case-002` 偶发报告校验失败 | [b5-fixed-vs-agent-comparison.md](docs/b5-fixed-vs-agent-comparison.md) | 历史 `deepseek-chat`、3 例合成数据，旧证据协议 |
-| 历史真实模型工具验证（A5） | 4 类场景、4 个 Job 均成功，覆盖脱敏与范围拒绝 | [real-model-verification.md](docs/real-model-verification.md) | 历史 v0.1.1、3 工具、旧预算；不代表当前版本复测 |
-| 历史多实例压测（E5） | 单进程 1/2/4 组逻辑 Worker、各 60 任务：9.36 / 17.81 / 31.42 jobs/s，P95 5.98 / 3.11 / 1.69s；测试范围内 0 失败/0 重复有效执行 | [e5-benchmark-report.md](docs/e5-benchmark-report.md) | 本机 14 核、真实 PG/RabbitMQ、固定 200ms 模拟执行器；非多主机、非真实 LLM 吞吐 |
-| 知识检索基线 | 8 条自编正例查询 Recall@3 `8/8`、MRR `0.938` | [docs/ROADMAP.md](docs/ROADMAP.md) 的 D2/D3 记录与 `internal/knowledge` | 小型自编语料、`pg_trgm` 关键词检索；独立模块未接入 Worker |
-
-`govulncheck` 当前环境未安装，未作为本轮通过项。
-
-## 能力边界与文档
-
-- 观测数据为合成 fixture/Scenario，尚未接入真实 Prometheus、日志或 Kubernetes；诊断结果需人工复核，系统不执行修复操作，也不自动关闭工单。
-- 默认 Worker 为 fixture 三工具；`scenario` 模式是在单一预配置合成场景中演示六工具，不支持按任意工单自动匹配真实事故，同一队列的所有 Worker 应保持相同场景配置，不提供场景管理 API。
-- 知识库与 `search_knowledge` 是独立辅助模块，尚未接入 Worker。
-- 详细规格与实现记录：[SPEC](docs/SPEC.md)、[ARCHITECTURE](docs/ARCHITECTURE.md)、[ROADMAP](docs/ROADMAP.md)、[C6 评测](docs/c6-eval-report.md)、[E5 压测](docs/e5-benchmark-report.md)、[B5 对照](docs/b5-fixed-vs-agent-comparison.md)、[真实模型验证](docs/real-model-verification.md)。
+本地开发最短路径（需要 Go / Node 等工具）：`make init` → `make seed` → `make api` → 另一终端启动 Worker → `cd web && npm ci && npm run dev`。完整步骤和显式 Worker 模式见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。

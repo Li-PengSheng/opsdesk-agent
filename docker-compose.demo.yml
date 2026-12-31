@@ -1,0 +1,142 @@
+# Independent full-system demo environment. Keep this project, network, volumes
+# and credentials separate from the local development docker-compose.yml.
+name: opsdesk-demo
+
+services:
+  postgres:
+    image: postgres:18.7
+    environment:
+      POSTGRES_USER: opsdesk
+      POSTGRES_DB: opsdesk
+      POSTGRES_PASSWORD: ${DEMO_POSTGRES_PASSWORD:?Run make demo-env}
+    volumes:
+      - demo_pg18:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U opsdesk -d opsdesk"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8.2@sha256:6958cfe3442d4b115602fcba225504639ce0044f8839dd7f0923220ce9acfc15
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  rabbitmq:
+    image: rabbitmq:4.4.2-management
+    hostname: opsdesk-demo-mq
+    environment:
+      RABBITMQ_DEFAULT_USER: opsdesk
+      RABBITMQ_DEFAULT_PASS: ${DEMO_RABBITMQ_PASSWORD:?Run make demo-env}
+    volumes:
+      - demo_mq44:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  # One-shot migration and seed. The shell uses && so seed cannot run if migrate
+  # fails; any failure exits non-zero and blocks dependent long-running services.
+  init:
+    image: opsdesk-demo-backend:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    command: ["/bin/sh", "-c", "/app/migrate up && /app/seed"]
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: opsdesk
+      POSTGRES_DB: opsdesk
+      POSTGRES_PASSWORD: ${DEMO_POSTGRES_PASSWORD:?Run make demo-env}
+      SEED_API_KEY_ALICE: ${DEMO_SEED_API_KEY_ALICE:?Run make demo-env}
+      SEED_API_KEY_BOB: ${DEMO_SEED_API_KEY_BOB:?Run make demo-env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    image: opsdesk-demo-backend:local
+    command: ["/app/api"]
+    environment:
+      HTTP_ADDR: 0.0.0.0:8080
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: opsdesk
+      POSTGRES_DB: opsdesk
+      POSTGRES_PASSWORD: ${DEMO_POSTGRES_PASSWORD:?Run make demo-env}
+      REDIS_ADDR: redis:6379
+      RATE_LIMIT_DEFAULT_PER_MIN: "60"
+      RATE_LIMIT_DIAGNOSE_USER_PER_MIN: "3"
+      RATE_LIMIT_DIAGNOSE_GLOBAL_PER_MIN: "10"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    stop_grace_period: 20s
+
+  worker:
+    image: opsdesk-demo-backend:local
+    command: ["/app/worker"]
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: opsdesk
+      POSTGRES_DB: opsdesk
+      POSTGRES_PASSWORD: ${DEMO_POSTGRES_PASSWORD:?Run make demo-env}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_DEFAULT_USER: opsdesk
+      RABBITMQ_DEFAULT_PASS: ${DEMO_RABBITMQ_PASSWORD:?Run make demo-env}
+      RABBITMQ_QUEUE: opsdesk.diagnosis.jobs
+      REDIS_ADDR: redis:6379
+      # Literal demo values prevent inheritance of LLM_MODE=openai from a shell
+      # or the development .env; this demo never calls a paid model.
+      LLM_MODE: scripted
+      OBSERVATION_MODE: scenario
+      SCENARIO_ID: case-001
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      init:
+        condition: service_completed_successfully
+    stop_grace_period: 20s
+
+  web:
+    image: opsdesk-demo-web:local
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      target: runtime
+    ports:
+      - "127.0.0.1:${DEMO_HTTP_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  demo_pg18:
+  demo_mq44:
