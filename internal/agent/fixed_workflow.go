@@ -4,22 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"time"
 )
-
-// RunFixedWorkflow executes the fixed workflow with ticketID as a compatibility job scope.
-// Use RunFixedWorkflowForJob when the persisted job ID is available.
-func RunFixedWorkflow(
-	ctx context.Context,
-	llm LLMClient,
-	registry *Registry,
-	recorder StepRecorder,
-	ticketID int64,
-	serviceName string,
-	attemptNo int32,
-) ([]byte, error) {
-	return RunFixedWorkflowForJob(ctx, llm, registry, recorder, ticketID, ticketID, serviceName, attemptNo)
-}
 
 // RunFixedWorkflowForJob runs the fixed six-step pass with facts bound to the persisted job and attempt.
 func RunFixedWorkflowForJob(
@@ -85,7 +70,9 @@ func RunFixedWorkflowForJob(
 	succeededSteps := make(map[int]bool, len(steps))
 	factIndex := NewFactIndex(jobID, attemptNo)
 	observationGaps := newObservationGapTracker()
-	observations := make([]toolObservation, 0, len(steps))
+	stepExecutor := newToolStepExecutor(
+		ctx, jobID, attemptNo, registry, recorder, succeededSteps, factIndex, observationGaps,
+	)
 
 	for i, step := range steps {
 		if i >= MaxToolCalls {
@@ -100,58 +87,12 @@ func RunFixedWorkflowForJob(
 			Name:      step.name,
 			Arguments: arguments,
 		}
-		stepNo := i + 1
-		startedAt := time.Now()
-		toolCtx, cancel := context.WithTimeout(ctx, toolCallTimeout)
-		recordedToolName, recordedInput, output, toolErr := registry.ExecuteAudited(toolCtx, call.Name, call.Arguments)
-		cancel()
-
-		var facts []Fact
-		if toolErr == nil && !json.Valid(output) {
-			toolErr = errInvalidToolOutput
-		}
-		if toolErr == nil {
-			output, facts, toolErr = attachExtractedFacts(int32(stepNo), recordedToolName, output)
-		}
-
-		status := stepStatusSuccess
-		if toolErr != nil {
-			facts = nil
-			status = stepStatusFailed
-			output = safeToolErrorOutput(toolErr)
-		}
-
-		record := StepRecord{
-			AttemptNo:  attemptNo,
-			StepNo:     int32(stepNo),
-			ToolName:   recordedToolName,
-			InputJSON:  recordedInput,
-			OutputJSON: append(json.RawMessage(nil), output...),
-			Status:     status,
-			DurationMS: int32(time.Since(startedAt).Milliseconds()),
-		}
-		if err := recorder(ctx, record); err != nil {
+		if _, err := stepExecutor.execute(int32(i+1), 0, call, string(arguments)); err != nil {
 			return nil, err
 		}
-		observationGaps.recordResult(recordedToolName, string(arguments), toolErr)
-		// Only durably recorded successes may support final report evidence.
-		if status == stepStatusSuccess {
-			succeededSteps[stepNo] = true
-			factIndex.RecordStep(jobID, attemptNo, int32(stepNo), status, facts)
-		}
-		observationStatus := "success"
-		if status == stepStatusFailed {
-			observationStatus = "failed"
-		}
-		observations = append(observations, toolObservation{
-			StepNo:   int32(stepNo),
-			ToolName: recordedToolName,
-			Status:   observationStatus,
-			Output:   append(json.RawMessage(nil), output...),
-		})
 	}
 
-	messages, err := finalObservationMessages(ticketID, observations, "固定六步流程已完成。请仅基于以下观测生成最终 JSON 报告。")
+	messages, err := finalObservationMessages(ticketID, stepExecutor.observations, "固定六步流程已完成。请仅基于以下观测生成最终 JSON 报告。")
 	if err != nil {
 		return nil, err
 	}

@@ -309,6 +309,14 @@ func TestDemoMockLocalTestRequiresHealthyObservations(t *testing.T) {
 			wantFacts:  map[string]float64{"qps": 5, "p99_latency_ms": 2000, "cpu_usage_percent": 8, "memory_usage_percent": 20},
 			forbidRoot: []string{"未发现明显异常", "较低水平"},
 		},
+		{
+			name:       "low load but elevated 5xx is not no anomaly",
+			metrics:    `{"qps":5,"p99_latency_ms":60,"cpu_usage_percent":8,"memory_usage_percent":20,"error_rate_5xx":0.2}`,
+			status:     DiagnosisStatusSuspected,
+			causeCode:  "unknown",
+			wantFacts:  map[string]float64{"qps": 5, "p99_latency_ms": 60, "cpu_usage_percent": 8, "memory_usage_percent": 20, "error_rate_5xx": 0.2},
+			forbidRoot: []string{"未发现明显异常", "no_anomaly"},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

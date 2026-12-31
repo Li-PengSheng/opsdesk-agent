@@ -1105,9 +1105,9 @@ const ovSteps = [
     title: '3. OutboxPublisher 扫表 → 发 MQ → 收到 Confirm 才标 SENT',
     file: 'internal/service/outbox_publisher.go:117 (PublishOnce)',
     nodes: ['node-pg', 'node-pub', 'node-mq'],
-    what: '<strong>发生了什么：</strong>Worker 里的第 1 个协程每 2s 扫一次 <code>outbox_events</code>（在事务外！），以 <code>mandatory + persistent + Publisher Confirm</code> 发送到 RabbitMQ，确认送达后才调用 <code>MarkSent</code> 置 <code>status=1</code>。',
-    why: '<strong>为什么网络发送不在 DB 事务里：</strong>避免 MQ 卡顿拖死数据库连接池。如果 Confirm 成功但 <code>MarkSent</code> 失败，下一轮会重发（at-least-once），靠下游原子抢占去重。',
-    code: `// 事务外单 in-flight 发布，收到 Broker ACK 且无 basic.return 才算成功\nerr := p.pub.Publish(publishCtx, event.Payload)\nif err == nil {\n  _ = p.outbox.MarkSent(ctx, event.ID)\n}`,
+    what: '<strong>发生了什么：</strong>Worker 里的第 1 个协程每 2s 扫一次 <code>outbox_events</code>（在事务外！），以 <code>mandatory + persistent + Publisher Confirm</code> 发送到 RabbitMQ，确认送达后才调用 <code>MarkSentFenced</code> 置 <code>status=1</code>。',
+    why: '<strong>为什么网络发送不在 DB 事务里：</strong>避免 MQ 卡顿拖死数据库连接池。如果 Confirm 成功但 <code>MarkSentFenced</code> 失败，下一轮会重发（at-least-once），靠下游原子抢占去重。',
+    code: `// 事务外单 in-flight 发布，收到 Broker ACK 且无 basic.return 才算成功\nerr := p.pub.Publish(publishCtx, event.Payload)\nif err == nil {\n  _ = p.outbox.MarkSentFenced(ctx, event.ID, publishToken)\n}`,
     job: { id: 4, status: '0 (PENDING)', attempt: '0 / 3', token: 'NULL', lease: 'NULL', result: 'NULL' },
     outbox: { id: 4, job_id: 4, payload: '{"job_id":4,"expected_attempt":0}', status: '1 (SENT)' },
     steps: [],
@@ -1132,7 +1132,7 @@ const ovSteps = [
     file: 'cmd/worker/main.go:66 + internal/agent/loop.go:114',
     nodes: ['node-con', 'node-seam', 'node-loop', 'node-llm'],
     innerNodes: ['node-loop', 'node-llm'],
-    what: '<strong>发生了什么：</strong><code>JobConsumer</code> 用 <code>45s</code> 超时调用 <code>c.exec(execCtx, claimed)</code>。<code>agentExecutor</code> 为本次任务组装 3 个只读工具 + <code>StepRecorder</code> 回调，启动 <code>agent.Loop.Run</code> 循环调用 <code>LLMClient.Chat</code>。',
+    what: '<strong>发生了什么：</strong><code>JobConsumer</code> 用 <code>45s</code> 超时调用 <code>c.exec(execCtx, claimed)</code>。<code>agentExecutor</code> 为本次任务组装 3 个只读工具 + <code>StepRecorder</code> 回调，启动 <code>agent.Loop.RunForJob</code> 循环调用 <code>LLMClient.Chat</code>。',
     why: '<strong>为什么 Agent 超时 45s 必须小于 60s 租约：</strong>如果 Agent 在 45s 超时退出，Worker 还剩 15s 充裕时间把失败/重试状态安全写回 PG 并 Ack，不会和 Lease Reaper 撞车。',
     code: `execCtx, cancel := context.WithTimeout(ctx, 45*time.Second)\nresult, execErr := c.exec(execCtx, claimed)\ncancel()`,
     job: { id: 4, status: '1 (RUNNING)', attempt: '1 / 3', token: 'a8f1-...-9c2d', lease: 'NOW()+60s', result: 'NULL' },
@@ -1284,14 +1284,14 @@ const finalResponseContent = '{"summary":"离线演示诊断：结论基于内�
 const agSteps = [
   {
     title: 'Step 1：初始化对话上下文 + 准备 3 个工具说明书',
-    file: 'internal/agent/loop.go · Loop.Run',
+    file: 'internal/agent/loop.go · Loop.RunForJob',
     llm: 0, tool: 0, audit: 0, msgCount: 2, newFrom: 0, showFinal: false,
     explain: '<strong>核心理解：</strong>进入 <code>for llmCalls := 0; llmCalls &lt; MaxLLMCalls; llmCalls++</code> 之前，Go 代码先构造 2 条初始消息（<code>system</code> 安全规则 + <code>user</code> 提问），并从白名单 <code>Registry</code> 取出 3 个工具的 JSON Schema。',
     code: `messages := initialMessages(ticketID)\ntoolDefinitions := l.registry.Definitions()\nexecutedSteps := 0`
   },
   {
     title: 'Step 2：第 1 次调用 LLMClient.Chat（单次超时 15s）',
-    file: 'internal/agent/loop.go · Loop.Run',
+    file: 'internal/agent/loop.go · Loop.RunForJob',
     llm: 1, tool: 0, audit: 0, msgCount: 2, newFrom: -1, showFinal: false,
     explain: '<strong>发生了什么：</strong>把当前 2 条 <code>messages</code> + 3 个工具 Schema 发给模型（当前 <code>toolMessages</code> 数量为 0）。网络/429/5xx/超时会包装 <code>ErrRetryableLLM</code> 原样抛给外层 Worker 走延迟重试。',
     code: `llmCtx, cancel := context.WithTimeout(ctx, llmCallTimeout)\nresponse, err := l.llm.Chat(llmCtx, ChatRequest{\n  Messages: messages, Tools: toolDefinitions, MaxTokens: l.maxTokens,\n})\ncancel() // 循环内必须立即 cancel，不能 defer！`
@@ -1314,7 +1314,7 @@ const agSteps = [
   },
   {
     title: 'Step 4：Go 白名单执行 get_ticket → 栅栏写 job_steps → 塞回 messages[3]',
-    file: 'internal/agent/loop.go · Loop.Run',
+    file: 'internal/agent/loop.go · Loop.RunForJob',
     llm: 1, tool: 1, audit: 1, msgCount: 4, newFrom: 3, showFinal: false,
     explain: '<strong>发生了什么：</strong>1) 校验 <code>executedSteps &lt; 6</code>；2) <code>GetTicketTool</code> 检查 <code>input.TicketID == 3</code>（防 Prompt Injection 读别人工单）并返回固定快照；3) 调用 <code>StepRecorder</code> → <code>InsertStepFenced</code> 落库 step 1；4) 把工具输出作为 <code>role: "tool"</code> 追加到 <code>messages[3]</code>！',
     code: `output, toolErr := l.registry.Execute(toolCtx, call.Name, call.Arguments)\n// 工具失败不崩循环，转成脱敏 JSON 回传模型；但 recorder 失败必须立刻停手！\nif err := l.recorder(ctx, record); err != nil {\n  return nil, err\n}\nmessages = append(messages, Message{Role: "tool", ToolCallID: call.ID, Content: string(output)})`
@@ -1335,7 +1335,7 @@ const agSteps = [
   },
   {
     title: 'Step 7：第 3 次调用 LLM — 带齐 7 条消息，返回 response.Content（不追加进 messages）',
-    file: 'internal/agent/loop.go · Loop.Run',
+    file: 'internal/agent/loop.go · Loop.RunForJob',
     llm: 3, tool: 3, audit: 3, msgCount: 7, newFrom: -1, showFinal: true,
     explain: '<strong>注意 messages 长度仍是 7！</strong>第 3 次调用把 <code>messages[0..6]</code> 发给模型，模型返回 <code>len(response.ToolCalls) == 0</code> 且 <code>response.Content</code> 为最终报告 JSON。根据 <code>loop.go</code> 源码，这里<strong>直接解析并返回，不会再 append 到 messages</strong>（见下方独立的 <code>response.Content</code> 输出框）。',
     code: `if len(response.ToolCalls) == 0 {\n  // 不再 append 到 messages，直接解析校验并返回！\n  report, err := parseDiagnosisReport(response.Content, executedSteps)\n  if err != nil { return nil, err }\n  return json.Marshal(report)\n}`
@@ -1488,9 +1488,9 @@ document.getElementById('agPlay').addEventListener('click', () => {
 const callNodesData = [
   { name: 'JobConsumer.processDelivery', file: 'internal/service/job_consumer.go · processDelivery', what: '消费一条 MQ 消息：解析 → ClaimJob 抢租约 → 45s 调 JobExecutor → Complete/Retry/Fail → Ack/Nack。', goTip: 'context.WithTimeout、区分父 ctx 关机 vs 子 ctx 超时' },
   { name: 'JobExecutor', file: 'internal/service/job_consumer.go · JobExecutor', what: '连接外层异步平台与内层 Agent 的主要执行入口（另配合 StepRecorder 回调与错误契约），在 cmd/worker/main.go 里用闭包组装依赖。', goTip: '函数是一等公民、依赖注入（无需重型框架）' },
-  { name: 'Loop.Run', file: 'internal/agent/loop.go · Loop.Run', what: '有界 for 循环（单次 attempt 最多 7 次 LLM、6 次 Tool），驱动对话演进并在收到无 ToolCalls 回复时直接校验报告返回。', goTip: '循环不变量、预算守卫、错误包装透传' },
+  { name: 'Loop.RunForJob', file: 'internal/agent/loop.go · Loop.RunForJob', what: '有界 for 循环（单次 attempt 最多 10 次 LLM、10 次 Tool），驱动对话演进并在收到无 ToolCalls 回复时直接校验报告返回。', goTip: '循环不变量、预算守卫、错误包装透传' },
   { name: 'LLMClient.Chat', file: 'internal/agent/llm.go & openai.go · Chat', what: '统一抽象接口，MockLLMClient 与 OpenAIClient 都实现它；429/5xx/超时统一包装 ErrRetryableLLM。', goTip: 'Go 接口隐式实现、errors.Is / %w 错误分级' },
-  { name: 'Registry.Execute', file: 'internal/agent/tools.go · Registry.Execute', what: '白名单分发工具，未知工具直接返回 ErrUnknownTool；执行前校验参数与结果大小上限（16KB）。', goTip: 'DisallowUnknownFields、io.EOF 尾部检查、防御性切片拷贝' },
+  { name: 'Registry.ExecuteAudited', file: 'internal/agent/tools.go · Registry.ExecuteAudited', what: '白名单分发工具，未知工具直接返回 ErrUnknownTool；执行前校验参数与结果大小上限（16KB）。', goTip: 'DisallowUnknownFields、io.EOF 尾部检查、防御性切片拷贝' },
   { name: 'StepRecorder', file: 'internal/agent/loop.go · StepRecorder', what: '函数类型回调，让 internal/agent 完全不 import pgx，方便纯内存单测。', goTip: '用函数类型做轻量回调解耦，比大接口更简洁' },
   { name: 'InsertStepFenced', file: 'internal/repo/job_step.go · InsertStepFenced', what: '短事务锁 diagnosis_jobs 校验 status=1 + run_token + lease_until>NOW()，失败返回 ErrJobLeaseLost。', goTip: 'db.WithTx 事务辅助 + FOR UPDATE 行锁防僵尸写入' },
   { name: 'parseDiagnosisReport', file: 'internal/agent/loop.go · parseDiagnosisReport', what: '严格解析模型输出 JSON（含字段类型与无未知字段）并核对 evidence.step_no 在 1..executedSteps 范围内。', goTip: '结构化校验边界（防格式与越界引用，但不判语义真假）' }
@@ -1717,7 +1717,7 @@ const faultScenarios = {
     frames: [
       {
         t: 'MSG #1 & #2', state: 0, title: 'RabbitMQ 连续投递 2 条完全相同的消息 (job=4, expected_attempt=0)',
-        explain: '<strong>为什么会发生：</strong>Outbox 发 MQ 确认成功但 <code>MarkSent</code> 失败、或网络重传，都会产生重复消息（at-least-once 契约的常态）。',
+        explain: '<strong>为什么会发生：</strong>Outbox 发 MQ 确认成功但 <code>MarkSentFenced</code> 失败、或网络重传，都会产生重复消息（at-least-once 契约的常态）。',
         sql: `Queue 收到两份: {"job_id":4, "expected_attempt":0}`
       },
       {
@@ -1761,7 +1761,7 @@ const faultScenarios = {
       },
       {
         t: '租约失效', state: 1, title: '返回 ErrJobLeaseLost → Agent Loop 当场中止！',
-        explain: '<strong>立刻止损：</strong><code>Loop.Run</code> 拿到 <code>recorder</code> 返回的错误后<strong>直接 return</strong>，绝不再发起第 2 次 LLM 请求（省钱）也不写入脏审计步骤（保一致）。',
+        explain: '<strong>立刻止损：</strong><code>Loop.RunForJob</code> 拿到 <code>recorder</code> 返回的错误后<strong>直接 return</strong>，绝不再发起第 2 次 LLM 请求（省钱）也不写入脏审计步骤（保一致）。',
         sql: `if err := l.recorder(ctx, record); err != nil {\n  return nil, err // 立即终止 Agent Loop\n}`
       }
     ]

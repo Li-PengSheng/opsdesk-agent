@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1023,6 +1024,121 @@ func TestAcceptance_MQAndRedisFaultTolerance(t *testing.T) {
 	}
 }
 
+// TestAcceptance_OutboxConnectionFailureReleasesBatchOnce prevents a MQ outage from dialing once per
+// claimed event and verifies unattempted events are batch-released with unchanged attempt counts.
+func TestAcceptance_OutboxConnectionFailureReleasesBatchOnce(t *testing.T) {
+	base := newAcceptanceEnv(t)
+	env := newIsolatedAcceptanceEnv(t, base)
+	userID := env.createUser(t, newSuffix(t))
+	ticket := env.createTicket(t, userID, "outbox-batch-connection-failure")
+	jobID := env.createPendingJob(t, userID, ticket, "outbox-batch-failure-"+newSuffix(t))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	payload, err := json.Marshal(struct {
+		JobID           int64 `json:"job_id"`
+		ExpectedAttempt int32 `json:"expected_attempt"`
+	}{JobID: jobID, ExpectedAttempt: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const batchSize = 5
+	eventIDs := make([]int64, 0, batchSize)
+	for i := 0; i < batchSize; i++ {
+		var eventID int64
+		if err := env.pool.QueryRow(ctx, `
+			INSERT INTO outbox_events (job_id, payload) VALUES ($1, $2) RETURNING id
+		`, jobID, json.RawMessage(payload)).Scan(&eventID); err != nil {
+			t.Fatalf("insert batch outbox event %d: %v", i, err)
+		}
+		eventIDs = append(eventIDs, eventID)
+	}
+
+	stubListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start AMQP failure stub: %v", err)
+	}
+	t.Cleanup(func() { _ = stubListener.Close() })
+	var accepts atomic.Int32
+	go func() {
+		for {
+			conn, err := stubListener.Accept()
+			if err != nil {
+				return
+			}
+			accepts.Add(1)
+			_ = conn.Close()
+		}
+	}()
+
+	badPublisher := service.NewOutboxPublisher(
+		repo.NewOutboxRepo(env.pool),
+		"amqp://guest:guest@"+stubListener.Addr().String()+"/",
+		"unused",
+	)
+	if err := badPublisher.PublishOnce(ctx); err == nil {
+		t.Fatal("PublishOnce with failing MQ handshake unexpectedly succeeded")
+	}
+	if got := accepts.Load(); got != 1 {
+		t.Fatalf("AMQP connection attempts for one failed batch = %d, want 1", got)
+	}
+
+	for i, eventID := range eventIDs {
+		var status int16
+		var attempts int32
+		var token *string
+		var leaseUntil *time.Time
+		var lastErr *string
+		var retryInFuture bool
+		if err := env.pool.QueryRow(ctx, `
+			SELECT status, publish_attempts, publish_token::text, lease_until, last_error,
+			       available_at > NOW()
+			FROM outbox_events WHERE id = $1
+		`, eventID).Scan(&status, &attempts, &token, &leaseUntil, &lastErr, &retryInFuture); err != nil {
+			t.Fatalf("read batch event %d: %v", eventID, err)
+		}
+		wantAttempts := int32(0)
+		if i == 0 {
+			wantAttempts = 1
+		}
+		if status != repo.OutboxStatusPending || attempts != wantAttempts || token != nil || leaseUntil != nil || lastErr == nil || !retryInFuture {
+			t.Fatalf("event %d state = status:%d attempts:%d token:%v lease:%v last_error:%v future:%t; want PENDING attempts:%d future retry",
+				eventID, status, attempts, token, leaseUntil, lastErr, retryInFuture, wantAttempts)
+		}
+	}
+
+	// Once the backoff window has elapsed, the released events are claimable again.
+	if _, err := env.pool.Exec(ctx, `UPDATE outbox_events SET available_at = NOW() - INTERVAL '1 second' WHERE id = ANY($1)`, eventIDs); err != nil {
+		t.Fatalf("make released batch due: %v", err)
+	}
+	_, publisherCh, queue := env.openQueue(t)
+	goodPublisher := service.NewOutboxPublisher(repo.NewOutboxRepo(env.pool), base.cfg.RabbitMQURL(), queue)
+	if err := goodPublisher.PublishOnce(ctx); err != nil {
+		t.Fatalf("PublishOnce after MQ recovery: %v", err)
+	}
+	var sentCount int
+	if err := env.pool.QueryRow(ctx, `
+		SELECT count(*) FROM outbox_events
+		WHERE id = ANY($1) AND status = $2 AND publish_token IS NULL AND lease_until IS NULL
+	`, eventIDs, repo.OutboxStatusSent).Scan(&sentCount); err != nil {
+		t.Fatal(err)
+	}
+	if sentCount != batchSize {
+		t.Fatalf("recovered sent events = %d, want %d", sentCount, batchSize)
+	}
+	var firstAttempts int32
+	if err := env.pool.QueryRow(ctx, `SELECT publish_attempts FROM outbox_events WHERE id = $1`, eventIDs[0]).Scan(&firstAttempts); err != nil {
+		t.Fatal(err)
+	}
+	if firstAttempts != 1 {
+		t.Fatalf("failed event attempts after recovery = %d, want 1", firstAttempts)
+	}
+	state, err := publisherCh.QueueInspect(queue)
+	if err != nil || state.Messages != batchSize {
+		t.Fatalf("recovered queue = %+v, err %v; want %d messages", state, err, batchSize)
+	}
+}
+
 // TestAcceptance_InsertLLMCallFencedRejectsLostLease prevents stale or expired workers from writing trace rows.
 func TestAcceptance_InsertLLMCallFencedRejectsLostLease(t *testing.T) {
 	env := newAcceptanceEnv(t)
@@ -1120,7 +1236,7 @@ func TestAcceptance_LLMTimeoutAutoRetry(t *testing.T) {
 				FinishReason: rec.FinishReason, ErrorCategory: rec.ErrorCategory,
 			})
 		})
-		return loop.Run(ctx, claimed.TicketID, claimed.Attempt)
+		return loop.RunForJob(ctx, claimed.ID, claimed.TicketID, claimed.Attempt)
 	}
 	consumer := service.NewJobConsumer(env.job, env.cfg.RabbitMQURL(), queue, 1, executor)
 	if err := consumer.SetRetryDelays(50*time.Millisecond, 50*time.Millisecond); err != nil {

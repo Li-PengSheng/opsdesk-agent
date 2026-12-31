@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -450,7 +451,7 @@ func validFactIDForStep(stepNo int32, factID string) bool {
 // or an unregistered/abnormal step instead of returning a factless fallback that
 // could let free-text detail bypass fact validation.
 func (i *FactIndex) StepFactState(jobID int64, attemptNo int32, stepNo int) (FactStepState, error) {
-	if i == nil || jobID != i.jobID || attemptNo != i.attemptNo || stepNo < 1 || int64(stepNo) > int64(^uint32(0)>>1) {
+	if i == nil || jobID != i.jobID || attemptNo != i.attemptNo || stepNo < 1 || int64(stepNo) > math.MaxInt32 {
 		return FactStepNotRegistered, fmt.Errorf("%w: fact index scope mismatch", ErrInvalidDiagnosisReport)
 	}
 	count, registered := i.stepFactCounts[int32(stepNo)]
@@ -480,7 +481,7 @@ func (i *FactIndex) ResolveCitations(jobID int64, attemptNo int32, refs []FactCi
 	resolved := make([]Fact, 0, len(refs))
 	seen := make(map[factIndexKey]struct{}, len(refs))
 	for _, ref := range refs {
-		if ref.StepNo < 1 || int64(ref.StepNo) > int64(^uint32(0)>>1) || ref.FactID == "" {
+		if ref.StepNo < 1 || int64(ref.StepNo) > math.MaxInt32 || ref.FactID == "" {
 			return nil, fmt.Errorf("%w: invalid fact citation", ErrInvalidDiagnosisReport)
 		}
 		key := factIndexKey{stepNo: int32(ref.StepNo), factID: ref.FactID}

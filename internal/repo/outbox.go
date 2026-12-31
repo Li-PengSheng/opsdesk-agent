@@ -141,74 +141,36 @@ func (o *OutboxRepo) ScheduleRetryFenced(
 	return attempts, true, nil
 }
 
-// ListPending returns a read-only snapshot of due PENDING events. It does not claim rows and must
-// not be used by concurrent publishers; use ClaimPendingBatch before publishing.
-func (o *OutboxRepo) ListPending(ctx context.Context, limit int) ([]OutboxEvent, error) {
-	if limit <= 0 {
-		return nil, errors.New("limit must be greater than 0")
+// ReleasePendingBatchFenced returns unprocessed claimed events to PENDING without incrementing
+// publish_attempts. Only rows still owned by publishToken with a live lease are updated, so
+// already-sent, already-retried, expired, or newly reclaimed rows keep their state.
+func (o *OutboxRepo) ReleasePendingBatchFenced(
+	ctx context.Context,
+	ids []int64,
+	publishToken string,
+	delay time.Duration,
+	lastErr string,
+) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
 	}
-
-	query := `SELECT id, job_id, payload, status, available_at, publish_attempts, last_error, created_at, sent_at
-	FROM outbox_events
-	WHERE status = 0 AND available_at <= NOW()
-	ORDER BY id ASC
-	LIMIT $1`
-
-	rows, err := o.pool.Query(ctx, query, limit)
-	if err != nil {
-		return nil, err
+	if delay < 0 {
+		return 0, errors.New("delay must not be negative")
 	}
-	defer rows.Close()
-
-	events := make([]OutboxEvent, 0, limit)
-	for rows.Next() {
-		var event OutboxEvent
-		if err := rows.Scan(&event.ID, &event.JobID, &event.Payload, &event.Status, &event.AvailableAt, &event.PublishAttempts, &event.LastError, &event.CreatedAt, &event.SentAt); err != nil {
-			return nil, err
-		}
-		events = append(events, event)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return events, nil
-}
-
-// MarkSent is the legacy pending-only update retained for compatibility; new publisher code must use MarkSentFenced.
-// It returns pgx.ErrNoRows when no pending row matches.
-func (o *OutboxRepo) MarkSent(ctx context.Context, id int64) error {
-	query := `UPDATE outbox_events
-	SET status = 1, sent_at = NOW(), last_error = NULL
-	WHERE id = $1 AND status = 0`
-
-	tag, err := o.pool.Exec(ctx, query, id)
-	if err != nil {
-		return err
-	}
-
-	if tag.RowsAffected() == 0 {
-		return pgx.ErrNoRows
-	}
-
-	return nil
-}
-
-// ScheduleRetry is the legacy pending-only update retained for compatibility; new publisher code must use ScheduleRetryFenced.
-// It returns the new attempt count for alert thresholds.
-func (o *OutboxRepo) ScheduleRetry(ctx context.Context, id int64, delay time.Duration, lastErr string) (int32, error) {
-	query := `UPDATE outbox_events
-	SET publish_attempts = publish_attempts + 1,
-    available_at = NOW() + ($2 * INTERVAL '1 millisecond'),
-    last_error = $3
-	WHERE id = $1 AND status = 0
-	RETURNING publish_attempts`
-
-	var publishAttempts int32
-	err := o.pool.QueryRow(ctx, query, id, delay.Milliseconds(), lastErr).Scan(&publishAttempts)
+	tag, err := o.pool.Exec(ctx, `
+		UPDATE outbox_events
+		SET status = 0,
+		    available_at = NOW() + ($3 * INTERVAL '1 millisecond'),
+		    last_error = $4,
+		    publish_token = NULL,
+		    lease_until = NULL
+		WHERE id = ANY($1)
+		  AND status = 2
+		  AND publish_token = $2::uuid
+		  AND lease_until > NOW()
+	`, ids, publishToken, delay.Milliseconds(), lastErr)
 	if err != nil {
 		return 0, err
 	}
-
-	return publishAttempts, nil
+	return tag.RowsAffected(), nil
 }

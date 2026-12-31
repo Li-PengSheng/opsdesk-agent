@@ -78,12 +78,12 @@ func TestRunFixedWorkflowExecutesSixStepsInOrder(t *testing.T) {
 		},
 	})
 	registry, calls := fixedWorkflowTestRegistry("")
-	result, err := RunFixedWorkflow(context.Background(), llm, registry, func(_ context.Context, record StepRecord) error {
+	result, err := RunFixedWorkflowForJob(context.Background(), llm, registry, func(_ context.Context, record StepRecord) error {
 		records = append(records, record)
 		return nil
-	}, 42, "gateway-api", 3)
+	}, 42, 42, "gateway-api", 3)
 	if err != nil {
-		t.Fatalf("RunFixedWorkflow() error = %v", err)
+		t.Fatalf("RunFixedWorkflowForJob() error = %v", err)
 	}
 	if llmCalls != 1 || len(records) != 6 {
 		t.Fatalf("LLM calls = %d, records = %d; want one final call and six steps", llmCalls, len(records))
@@ -150,7 +150,7 @@ func TestRunFixedWorkflowInjectsAndResolvesFacts(t *testing.T) {
 		return nil
 	}, 701, 42, "postgres", 2)
 	if err != nil {
-		t.Fatalf("RunFixedWorkflow() error = %v", err)
+		t.Fatalf("RunFixedWorkflowForJob() error = %v", err)
 	}
 	if len(records) != len(fixedWorkflowToolNames) || records[1].Status != stepStatusSuccess {
 		t.Fatalf("fixed records = %+v", records)
@@ -191,12 +191,12 @@ func TestRunFixedWorkflowExcludesFailedStepFromEvidence(t *testing.T) {
 	})
 	registry, calls := fixedWorkflowTestRegistry("query_service_logs")
 	var records []StepRecord
-	_, err := RunFixedWorkflow(context.Background(), llm, registry, func(_ context.Context, record StepRecord) error {
+	_, err := RunFixedWorkflowForJob(context.Background(), llm, registry, func(_ context.Context, record StepRecord) error {
 		records = append(records, record)
 		return nil
-	}, 42, "gateway-api", 1)
+	}, 42, 42, "gateway-api", 1)
 	if !errors.Is(err, ErrInvalidDiagnosisReport) {
-		t.Fatalf("RunFixedWorkflow() error = %v, want ErrInvalidDiagnosisReport", err)
+		t.Fatalf("RunFixedWorkflowForJob() error = %v, want ErrInvalidDiagnosisReport", err)
 	}
 	if len(records) != 6 || records[2].Status != stepStatusFailed || string(records[2].OutputJSON) != `{"error":"tool timed out"}` {
 		t.Errorf("fixed step records = %+v", records)
@@ -219,15 +219,15 @@ func TestRunFixedWorkflowStopsOnRecorderFailure(t *testing.T) {
 	})
 	registry, calls := fixedWorkflowTestRegistry("")
 	recorderCalls := 0
-	_, err := RunFixedWorkflow(context.Background(), llm, registry, func(context.Context, StepRecord) error {
+	_, err := RunFixedWorkflowForJob(context.Background(), llm, registry, func(context.Context, StepRecord) error {
 		recorderCalls++
 		if recorderCalls == 3 {
 			return recorderErr
 		}
 		return nil
-	}, 42, "gateway-api", 1)
+	}, 42, 42, "gateway-api", 1)
 	if !errors.Is(err, recorderErr) {
-		t.Fatalf("RunFixedWorkflow() error = %v, want recorder error", err)
+		t.Fatalf("RunFixedWorkflowForJob() error = %v, want recorder error", err)
 	}
 	if recorderCalls != 3 || llmCalls != 0 {
 		t.Errorf("recorder calls = %d, LLM calls = %d; recorder failure must stop before more work", recorderCalls, llmCalls)

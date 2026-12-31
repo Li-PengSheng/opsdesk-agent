@@ -276,7 +276,7 @@ func TestLoopRunSharesEventSequenceAcrossLLMAndToolRecords(t *testing.T) {
 		return nil
 	})
 
-	if _, err := loop.Run(context.Background(), 91, 1); err != nil {
+	if _, err := loop.RunForJob(context.Background(), 91, 91, 1); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	want := []event{
@@ -308,7 +308,7 @@ func TestLoopRunRecordsRetryableLLMError(t *testing.T) {
 		return nil
 	})
 
-	_, err = loop.Run(context.Background(), 92, 1)
+	_, err = loop.RunForJob(context.Background(), 92, 92, 1)
 	if !errors.Is(err, ErrRetryableLLM) {
 		t.Fatalf("Run() error = %v, want ErrRetryableLLM", err)
 	}
@@ -352,7 +352,7 @@ func TestLoopStopsWhenLLMCallRecorderFails(t *testing.T) {
 		return recorderErr
 	})
 
-	_, err = loop.Run(context.Background(), 93, 1)
+	_, err = loop.RunForJob(context.Background(), 93, 93, 1)
 	if !errors.Is(err, recorderErr) {
 		t.Fatalf("Run() error = %v, want LLM recorder error", err)
 	}
@@ -408,7 +408,7 @@ func TestLoopRunRecordsToolAndReturnsValidatedReport(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := loop.Run(context.Background(), 42, 2)
+	result, err := loop.RunForJob(context.Background(), 42, 42, 2)
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -698,7 +698,7 @@ func TestLoopRunNormalizesValidToolInput(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if _, err := loop.Run(context.Background(), 42, 1); err != nil {
+			if _, err := loop.RunForJob(context.Background(), 42, 42, 1); err != nil {
 				t.Fatalf("Run() error = %v", err)
 			}
 		})
@@ -735,7 +735,7 @@ func TestLoopRunRedactsTicketSnapshotCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loop.Run(context.Background(), 42, 1); err != nil {
+	if _, err := loop.RunForJob(context.Background(), 42, 42, 1); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if len(records) != 1 || records[0].Status != stepStatusSuccess {
@@ -804,7 +804,7 @@ func TestLoopRunRejectsOversizedRedactedTicketSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loop.Run(context.Background(), 42, 1); err != nil {
+	if _, err := loop.RunForJob(context.Background(), 42, 42, 1); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if len(records) != 1 || records[0].Status != stepStatusFailed {
@@ -884,7 +884,7 @@ func TestLoopRunSanitizesInvalidMetricsArguments(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := loop.Run(context.Background(), 42, 1); err != nil {
+			if _, err := loop.RunForJob(context.Background(), 42, 42, 1); err != nil {
 				t.Fatalf("Run() error = %v", err)
 			}
 			if len(records) != 1 || records[0].Status != stepStatusFailed {
@@ -964,7 +964,7 @@ func TestLoopRunSanitizesToolErrorAndContinues(t *testing.T) {
 		t.Fatalf("default max tokens = %d (constant %d), want 2048", loop.maxTokens, defaultMaxTokens)
 	}
 
-	if _, err := loop.Run(context.Background(), 9, 1); err != nil {
+	if _, err := loop.RunForJob(context.Background(), 9, 9, 1); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if len(records) != 1 || records[0].Status != stepStatusFailed {
@@ -1031,7 +1031,7 @@ func TestLoopRunSanitizesInvalidKnownToolInput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := loop.Run(context.Background(), 42, 1); err != nil {
+	if _, err := loop.RunForJob(context.Background(), 42, 42, 1); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if len(records) != 1 || records[0].Status != stepStatusFailed {
@@ -1091,7 +1091,7 @@ func TestLoopRunRecordsSafeInputWhenToolTimesOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loop.Run(context.Background(), 42, 1); err != nil {
+	if _, err := loop.RunForJob(context.Background(), 42, 42, 1); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if len(records) != 1 || records[0].Status != stepStatusFailed {
@@ -1130,7 +1130,7 @@ func TestLoopRunReturnsEmptyEvidenceArray(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := loop.Run(context.Background(), 1, 1)
+	result, err := loop.RunForJob(context.Background(), 1, 1, 1)
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -1189,7 +1189,7 @@ func TestLoopRunValidatesNeedsHumanConfirmation(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			result, err := loop.Run(context.Background(), 1, 1)
+			result, err := loop.RunForJob(context.Background(), 1, 1, 1)
 			if tc.wantErr {
 				if !errors.Is(err, ErrInvalidDiagnosisReport) {
 					t.Fatalf("Run() error = %v, want ErrInvalidDiagnosisReport", err)
@@ -1225,7 +1225,7 @@ func TestLoopRunRejectsEvidenceOutsideExecutedSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = loop.Run(context.Background(), 1, 1)
+	_, err = loop.RunForJob(context.Background(), 1, 1, 1)
 	if !errors.Is(err, ErrInvalidDiagnosisReport) {
 		t.Fatalf("Run() error = %v, want ErrInvalidDiagnosisReport", err)
 	}
@@ -1264,7 +1264,7 @@ func TestLoopRunStopsWhenRecorderFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = loop.Run(context.Background(), 1, 1)
+	_, err = loop.RunForJob(context.Background(), 1, 1, 1)
 	if !errors.Is(err, recorderErr) {
 		t.Fatalf("Run() error = %v, want recorder error", err)
 	}
@@ -1305,7 +1305,7 @@ func TestLoopRunEnforcesToolCallBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = loop.Run(context.Background(), 1, 1)
+	_, err = loop.RunForJob(context.Background(), 1, 1, 1)
 	if !errors.Is(err, ErrToolCallBudgetExceeded) {
 		t.Fatalf("Run() error = %v, want ErrToolCallBudgetExceeded", err)
 	}
@@ -1381,7 +1381,7 @@ func TestLoopRunFinalizesAfterUsingToolBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := loop.Run(context.Background(), 1, 1)
+	result, err := loop.RunForJob(context.Background(), 1, 1, 1)
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -1464,7 +1464,7 @@ func TestLoopRunEvidenceMustReferenceSuccessfulStep(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			result, err := loop.Run(context.Background(), 1, 1)
+			result, err := loop.RunForJob(context.Background(), 1, 1, 1)
 			if tc.wantErr {
 				if !errors.Is(err, ErrInvalidDiagnosisReport) {
 					t.Fatalf("Run() error = %v, want ErrInvalidDiagnosisReport", err)
@@ -1573,7 +1573,7 @@ func TestLoopRunBlocksSuccessfulDuplicateWithCanonicalArguments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loop.Run(context.Background(), 1, 1); err != nil {
+	if _, err := loop.RunForJob(context.Background(), 1, 1, 1); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if fixtureCalls != 1 || alternateCalls != 1 {
@@ -1625,7 +1625,7 @@ func TestLoopRunAllowsChangedArgumentsForSameTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loop.Run(context.Background(), 1, 1); err != nil {
+	if _, err := loop.RunForJob(context.Background(), 1, 1, 1); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if fixtureCalls != 2 || len(records) != 2 || records[0].Status != stepStatusSuccess || records[1].Status != stepStatusSuccess {
@@ -1671,7 +1671,7 @@ func TestLoopRunBoundsTimeoutRetries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loop.Run(context.Background(), 1, 1); err != nil {
+	if _, err := loop.RunForJob(context.Background(), 1, 1, 1); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if timeoutCalls != 2 {
@@ -1713,7 +1713,7 @@ func TestLoopRunKeepsBudgetAndLLMFailuresDistinct(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = loop.Run(context.Background(), 1, 1)
+		_, err = loop.RunForJob(context.Background(), 1, 1, 1)
 		if !errors.Is(err, ErrLLMCallBudgetExceeded) {
 			t.Fatalf("Run() error = %v, want ErrLLMCallBudgetExceeded", err)
 		}
@@ -1731,7 +1731,7 @@ func TestLoopRunKeepsBudgetAndLLMFailuresDistinct(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = loop.Run(context.Background(), 1, 1)
+		_, err = loop.RunForJob(context.Background(), 1, 1, 1)
 		if !errors.Is(err, ErrRetryableLLM) {
 			t.Fatalf("Run() error = %v, want ErrRetryableLLM", err)
 		}

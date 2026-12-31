@@ -597,7 +597,7 @@ func TestQueryServiceLogsUnavailableMapsToSafeLoopMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loop.Run(context.Background(), 1, 1); err != nil {
+	if _, err := loop.RunForJob(context.Background(), 1, 1, 1); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if len(records) != 1 || records[0].Status != stepStatusFailed || string(records[0].OutputJSON) != `{"error":"tool data unavailable"}` {

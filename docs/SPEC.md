@@ -378,7 +378,9 @@ RETURNING id;
 
 多个 Publisher 每 2–5 秒轮询，按 id 升序用一条短事务 `WITH candidate ... FOR UPDATE SKIP LOCKED` 抢占最多 50 条：候选为到期的 PENDING，或租约已过期的 PUBLISHING。抢占时写 `status = PUBLISHING`、随机 UUID v4 `publish_token` 和 `lease_until`。事务提交后立即释放行锁；持久化状态与租约保证锁释放后其他实例不能在租约有效期内重领同一事件。租约到期后事件可被新实例接管并换发令牌。
 
-MQ 网络 I/O 必须在数据库事务之外执行。每次扫描生成一个新的发布令牌，批内事件由该令牌持有者顺序发布；考虑一批最多 50 条、单次确认超时 5 秒，发布租约取 5 分钟，以覆盖批次串行处理窗口并留出余量。Publisher 使用 durable queue、persistent message、mandatory publish 以及 Publisher Confirm；必须处理不可路由 basic.return、Nack、连接断开与确认超时。确认成功后仅当 `id + status=PUBLISHING + publish_token + lease_until>NOW()` 同时匹配才置 SENT 并清空令牌/租约；发布失败也只能用同一栅栏条件退避回 PENDING、递增失败次数并清空令牌/租约。旧令牌写入必须返回未更新，不能覆盖新持有者。
+MQ 网络 I/O 必须在数据库事务之外执行。每次扫描生成一个新的发布令牌，批内事件由该令牌持有者顺序发布；考虑一批最多 50 条、单次确认超时 5 秒，发布租约取 5 分钟，以覆盖批次串行处理窗口并留出余量。Publisher 使用 durable queue、persistent message、mandatory publish 以及 Publisher Confirm；必须处理不可路由 basic.return、Nack、连接断开与确认超时。确认成功后仅当 `id + status=PUBLISHING + publish_token + lease_until>NOW()` 同时匹配才置 SENT 并清空令牌/租约；单条发布失败只能用同一栅栏条件退避回 PENDING、递增失败次数并清空令牌/租约。旧令牌写入必须返回未更新，不能覆盖新持有者。
+
+必须区分 MQ 连接整体不可用与单条消息发布失败：若当前批次建立/重建 MQ 连接失败，只对当前失败事件执行 fenced 重试并停止本批后续连接尝试；其余尚未尝试发送的事件通过带 `publish_token + status=PUBLISHING + lease_until>NOW() + id 集合` 条件的批量 SQL 释放回 PENDING，保持其 `publish_attempts` 不变、设置与连接错误退避一致的 `available_at` 和 `last_error`，并清空令牌/租约，避免把未尝试事件统计为多次失败或只能等待 5 分钟租约。已发送并确认、已单独安排重试或已失去所有权的行不得被批量释放回退；确认结果不确定的事件按至少一次语义保留重试可能。单条发布失败仍只安排该事件重试，后续事件可继续尝试连接。正常停机取消仍不批量修改未处理事件，保留 PUBLISHING 待租约到期接管。MQ 长期故障时每轮扫描至多一次连接失败即停止本批，不按批次事件数重复拨号；`pollInterval`、`publishTimeout` 与 `publishLease` 的实际恢复时延不做超出配置值的保证。
 
 发布失败持续指数退避（上限 60 秒），超过 10 次记录告警日志，不能静默标 DEAD 使任务永久丢失。确认已成功但 SENT 写入失败或租约交接期间可能重复投递，语义仍是 at-least-once，消费者必须幂等；不得宣称 exactly-once。Publisher 收到停机取消后不再开始批内下一条发布；已抢占但尚未发送的事件保留 PUBLISHING，待租约到期后由其他实例接管。降级 `000005` 前须先停止所有 Publisher；down migration 会把遗留 PUBLISHING 事件复位为 PENDING 再移除租约列/索引并恢复旧状态约束，可能对已到达 Broker 的事件再次投递。
 
@@ -503,7 +505,7 @@ B4 真实模型三例实测由 `internal/agent/scenario_live_test.go` 提供，�
 
 ### 6.8 B5 固定流程与自主调查对照
 
-`RunFixedWorkflow` 是固定调度对照组：依序执行 `get_ticket`、入口服务 `15m` 指标、入口服务 `15m` 日志（limit 10）、入口服务 `24h` 发布（limit 5）、入口服务依赖、入口服务手册；不依据中间结果调整计划。所有步骤仍通过同一 `Registry.ExecuteAudited` 和 `StepRecorder`，失败步骤不得进入报告证据；记录失败立即停止。完成六步后将步骤号、工具名、成功/失败状态和安全输出组成 JSON，作为普通 user 消息交给同一模型单次总结（`Tools=nil`），不伪造 `assistant.tool_calls` 或 `tool` 消息，再使用 `parseDiagnosisReport` 校验。
+`RunFixedWorkflowForJob` 是固定调度对照组（显式接收 jobID、ticketID 与 attemptNo）：依序执行 `get_ticket`、入口服务 `15m` 指标、入口服务 `15m` 日志（limit 10）、入口服务 `24h` 发布（limit 5）、入口服务依赖、入口服务手册；不依据中间结果调整计划。所有步骤仍通过同一 `Registry.ExecuteAudited` 和 `StepRecorder`，并与 Agent Loop 共用 `execution.go` 中的步骤执行、脱敏、事实附加、审计、成功步骤登记和观测缺口更新逻辑；失败步骤不得进入报告证据；记录失败立即停止。完成六步后将步骤号、工具名、成功/失败状态和安全输出组成 JSON，作为普通 user 消息交给同一模型单次总结（`Tools=nil`），不伪造 `assistant.tool_calls` 或 `tool` 消息，再使用 `parseDiagnosisReport` 校验。
 
 固定组与自主组必须使用相同的模型客户端、Scenario、TaskScope、Registry、token 上限、预算和 45 秒总超时，只改变工具调度方式。`TestScenarioCompareFixedVsAgent` 仅在 `real_llm` build tag 下运行，记录每组工具调用数、耗时、成功/失败类别、根因摘要与证据步骤。手动执行：`go test -tags=real_llm -v ./internal/agent -run TestScenarioCompareFixedVsAgent -count=1`；需设置 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`，真实模型请求可能产生费用，只能使用合成 B1 场景数据。`testdata/baselines/v0.1.1-gateway-api.json` 是旧版 DemoMock 的单工单、三工具历史基线，需单独列示，不得伪称为本轮固定组或公平的真实模型对照组。
 
@@ -517,9 +519,9 @@ B4 真实模型三例实测由 `internal/agent/scenario_live_test.go` 提供，�
 
 同名去重与冲突处理：按上述提取顺序维护已生成事实名称集合；已由 `signals` 成功提取的同名非零指标，不再由新增直接字段重复提取；只有直接字段提供时正常生成带单位 Fact；只有 `signals` 提供时保持已有行为；`signals` 中未实际提取的零值不占位，不阻止有效直接字段被提取。若 `signals` 与新增直接字段同名且均为非零（包括数值冲突），保留 `signals` 事实并跳过新增直接字段，不生成相互矛盾的重复事实，也不覆盖 `signals` 值。原有七个固定指标与 `signals` 同名时，保留已生成的原有直接事实并跳过重复 signal，保持既有旧事实顺序和编号。注入新增 Facts 后仍受 16 KiB 工具输出上限约束。当前默认 fixture 工具只输出直接字段且无 `signals`，场景工具只输出 `signals` 且不输出这四个直接字段，因此现有两种工具协议下不会同时产生同名来源；上述去重用于防御混合输入。
 
-生产 Worker 使用 `Loop.RunForJob(job_id, ticket_id, attempt_no)` 绑定本轮索引；原 `Run` 保留兼容并以 `ticket_id` 作为 job scope。固定流程提供 `RunFixedWorkflowForJob`，旧 `RunFixedWorkflow` 签名保留并使用 ticket ID 作为兼容 scope。索引查询必须匹配 job、attempt、step 和 fact ID，失败步骤不入索引；`fact_id` 重复或不属于本轮均拒绝。
+生产 Worker 与 Eval 使用 `Loop.RunForJob(job_id, ticket_id, attempt_no)` 和 `RunFixedWorkflowForJob(job_id, ticket_id, attempt_no)` 作为唯一正式执行入口，显式绑定实际 JobID 与 AttemptNo；不再提供以 ticket ID 冒充 JobID 的兼容入口。正式 Agent/Fixed 路径通过 `Registry.ExecuteAudited` 完成参数规范化或脱敏与审计；`Registry.Execute` 作为历史非审计包装已删除，工具接口自身的 `Execute` 仍承担直接调用职责。索引查询必须匹配 job、attempt、step 和 fact ID，失败步骤不入索引；`fact_id` 重复或不属于本轮均拒绝。
 
-报告解码使用不含 `fact` 字段的私有 evidence 类型并启用未知字段拒绝。模型可以只提交 `{ "step_no": 4, "fact_id": "s4_f1" }`；程序从本轮索引回填原始 `Fact`，并按服务、事实名和值生成 `detail`。仅当目标成功步骤已登记为确实没有可引用事实时，才允许 `step_no` + 非空 `detail`；有可引用事实的步骤必须使用合法 `fact_id`（详见 6.10）。模型伪造的 `fact` 对象始终拒绝。
+报告类型、严格协议解码、证据解析回填与相关辅助校验集中在 `internal/agent/report.go`；报告解码使用不含 `fact` 字段的私有 evidence 类型并启用未知字段拒绝。模型可以只提交 `{ "step_no": 4, "fact_id": "s4_f1" }`；程序从本轮索引回填原始 `Fact`，并按服务、事实名和值生成 `detail`。仅当目标成功步骤已登记为确实没有可引用事实时，才允许 `step_no` + 非空 `detail`；有可引用事实的步骤必须使用合法 `fact_id`（详见 6.10）。模型伪造的 `fact` 对象始终拒绝。
 
 `FactIndex` 除 `job/attempt/step/fact` 四元组事实映射外，还必须登记每个成功步骤的事实状态，区分：该成功步骤已登记可引用事实、该成功步骤已登记且确实没有可引用事实、未登记/作用域不匹配/登记异常。只有成功且审计已落盘的 `StepRecorder` 步骤才允许登记；失败状态、作用域错误、非法步骤号或包含非法 `fact_id` 的登记不得创建“无事实”状态，也不得保存部分非法事实。判断步骤是否具有事实只能依据该登记状态与事实映射，不得通过 fact_id 命名规则猜测、遍历推断或搜索工具 JSON/模型 detail 来判断。
 

@@ -349,6 +349,9 @@ func TestAcceptance_OutboxPublishLeaseAndTokenFence(t *testing.T) {
 	if attempts, updated, err := outboxRepo.ScheduleRetryFenced(ctx, eventID, publishTokenA, time.Second, "stale failure"); err != nil || updated || attempts != 0 {
 		t.Fatalf("publisher A stale ScheduleRetryFenced = attempts:%d updated:%t err:%v; want 0,false,nil", attempts, updated, err)
 	}
+	if released, err := outboxRepo.ReleasePendingBatchFenced(ctx, []int64{eventID}, publishTokenA, time.Second, "stale release"); err != nil || released != 0 {
+		t.Fatalf("publisher A stale ReleasePendingBatchFenced = released:%d err:%v; want 0,nil", released, err)
+	}
 
 	if updated, err := outboxRepo.MarkSentFenced(ctx, eventID, publishTokenB); err != nil || !updated {
 		t.Fatalf("publisher B MarkSentFenced = updated:%t err:%v; want true,nil", updated, err)
@@ -361,6 +364,9 @@ func TestAcceptance_OutboxPublishLeaseAndTokenFence(t *testing.T) {
 	}
 	if status != repo.OutboxStatusSent || currentToken != nil || leaseUntil != nil || sentAt == nil {
 		t.Fatalf("final outbox state = status:%d token:%v lease:%v sent_at:%v", status, currentToken, leaseUntil, sentAt)
+	}
+	if released, err := outboxRepo.ReleasePendingBatchFenced(ctx, []int64{eventID}, publishTokenB, time.Second, "late release"); err != nil || released != 0 {
+		t.Fatalf("ReleasePendingBatchFenced on sent event = released:%d err:%v; want 0,nil", released, err)
 	}
 }
 

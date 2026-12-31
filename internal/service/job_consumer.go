@@ -260,15 +260,16 @@ func parseDiagnosisMessage(body []byte) (diagnosisMessage, error) {
 	return job, nil
 }
 
-func newRunToken() (string, error) {
+// newLeaseToken generates an independent random UUID v4 for job run leases and
+// outbox publish leases; callers keep the two business meanings separate.
+func newLeaseToken() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
 
-	// UUID v4 版本位：第 7 个字节高 4 位设为 0100
+	// UUID v4 version bits and RFC 4122 variant bits.
 	b[6] = (b[6] & 0x0f) | 0x40
-	// RFC 4122 变体位：第 9 个字节高 2 位设为 10
 	b[8] = (b[8] & 0x3f) | 0x80
 
 	return fmt.Sprintf(
@@ -315,7 +316,7 @@ func (c *JobConsumer) processDelivery(ctx context.Context, d amqp091.Delivery) {
 		rejectDelivery(d)
 		return
 	}
-	runToken, err := newRunToken()
+	runToken, err := newLeaseToken()
 
 	if err != nil {
 		slog.Error("generate run token failed", "err", err)

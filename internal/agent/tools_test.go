@@ -98,12 +98,15 @@ func TestRegistryDefinitionsPreserveRegistrationOrder(t *testing.T) {
 	}
 }
 
-func TestRegistryExecuteUnknownTool(t *testing.T) {
+func TestRegistryExecuteAuditedUnknownTool(t *testing.T) {
 	registry := NewRegistry()
 
-	_, err := registry.Execute(context.Background(), "missing", json.RawMessage(`{}`))
+	name, input, result, err := registry.ExecuteAudited(context.Background(), "missing", json.RawMessage(`{}`))
 	if !errors.Is(err, ErrUnknownTool) {
-		t.Fatalf("Execute() error = %v, want ErrUnknownTool", err)
+		t.Fatalf("ExecuteAudited() error = %v, want ErrUnknownTool", err)
+	}
+	if name != "unknown_tool" || len(input) == 0 || result != nil {
+		t.Fatalf("ExecuteAudited() unknown tool = name:%q input:%s result:%s", name, input, result)
 	}
 }
 
@@ -177,7 +180,11 @@ func (t registryFixedResultTool) Execute(context.Context, json.RawMessage) (json
 	return t.result, nil
 }
 
-func TestRegistryExecuteEnforcesResultSizeLimit(t *testing.T) {
+func (t registryFixedResultTool) ExecuteAudited(_ context.Context, args json.RawMessage) (json.RawMessage, json.RawMessage, error) {
+	return args, t.result, nil
+}
+
+func TestRegistryExecuteAuditedEnforcesResultSizeLimit(t *testing.T) {
 	tests := []struct {
 		name      string
 		resultLen int
@@ -192,20 +199,23 @@ func TestRegistryExecuteEnforcesResultSizeLimit(t *testing.T) {
 			registry := NewRegistry(registryFixedResultTool{
 				result: bytes.Repeat([]byte("x"), tt.resultLen),
 			})
-			got, err := registry.Execute(context.Background(), "fixed-result", json.RawMessage(`{}`))
+			name, input, got, err := registry.ExecuteAudited(context.Background(), "fixed-result", json.RawMessage(`{}`))
 
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
-					t.Fatalf("Execute() error = %v, want %v", err, tt.wantErr)
+					t.Fatalf("ExecuteAudited() error = %v, want %v", err, tt.wantErr)
 				}
-				if got != nil {
-					t.Fatalf("Execute() result = %d bytes, want nil on error", len(got))
+				if name != "fixed-result" || string(input) != "{}" || got != nil {
+					t.Fatalf("ExecuteAudited() on error = name:%q input:%s result:%d bytes", name, input, len(got))
 				}
 				return
 			}
 
 			if err != nil {
-				t.Fatalf("Execute() error = %v", err)
+				t.Fatalf("ExecuteAudited() error = %v", err)
+			}
+			if name != "fixed-result" || string(input) != "{}" {
+				t.Fatalf("ExecuteAudited() = name:%q input:%s, want canonical fixed-result input", name, input)
 			}
 			if len(got) != tt.resultLen {
 				t.Fatalf("Execute() result length = %d, want %d", len(got), tt.resultLen)

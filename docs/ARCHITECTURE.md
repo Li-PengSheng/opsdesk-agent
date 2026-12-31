@@ -144,6 +144,7 @@ stateDiagram-v2
    - `NO_ANOMALY` 必须同时具备当前观测事实且不存在未恢复缺口；该机制只能防止已知未恢复查询失败被忽略，不能证明模型调查了所有潜在故障。
 
 10. **v0.2 事实引用严格校验如何工作（BUG-04）？**
+   - Agent Loop 与 Fixed Workflow 通过 `internal/agent/execution.go` 共用工具超时、`ExecuteAudited`、脱敏输出、事实附加、审计写入、成功步骤登记与观测缺口更新；`internal/agent/report.go` 集中报告类型、严格协议解码与事实回填。二者只保留各自的调度、预算与收敛差异。
    - `FactIndex` 在 `job/attempt/step/fact` 四元组之外维护成功步骤事实状态：`FactStepNotRegistered`、`FactStepNoFacts`、`FactStepHasFacts`；失败步骤、作用域错误、非法或重复 Fact ID 不登记，已成功步骤不可被后续登记覆盖。Fact ID 规范形式为 `s<stepNo>_f<positiveOrdinal>`，同一批先完整校验再统一写入。
    - v0.2 报告引用已登记有 Facts 的步骤必须使用有效 `fact_id`；只有 `FactStepNoFacts` 的成功步骤允许 `step_no + 非空 detail` 兼容；索引为空、作用域不匹配、未登记或异常状态必须拒绝，不降级为自由文本。
    - 每条 evidence 独立校验，任意非法证据导致整份报告拒绝；程序从索引回填原始 `Fact` 并生成 `detail`，模型提供的 `detail` 不生效；模型提交 `fact` 对象继续拒绝；新生成报告必须显式包含全部 v0.2 协议字段，旧五字段降级路径已删除，仅历史已存储报告保持原样读取且不补造字段。
@@ -173,7 +174,9 @@ stateDiagram-v2
 | 6 个只读工具与 `TaskScope` 授权 | `internal/agent/tools.go`, `internal/agent/tools_v2.go`, `internal/scenario/scope.go` | `go test -v ./internal/agent ./internal/scenario` |
 | 知识库分块、版本回滚与授权检索 | `internal/knowledge/chunker.go`, `internal/repo/knowledge.go`, `internal/agent/knowledge_tool.go` | `TestSearchKnowledgeToolUsesRepositoryAuthorizationAndVersionFilters` |
 | LLM 协议、上下文预算与事实索引 | `internal/agent/openai.go`, `internal/agent/context_budget.go`, `internal/agent/facts.go` | `go test -v ./internal/agent -run 'TestOpenAI\|TestTrimMessages\|TestFact'` |
-| Agent Loop、总预算与 v0.2 报告校验 | `internal/agent/loop.go`, `internal/agent/facts.go` | `go test -v ./internal/agent -run 'TestLoopRun\|TestDefaultOutputTokenBudget\|TestV2'` |
+| Agent Loop、总预算与 v0.2 报告校验 | `internal/agent/loop.go`, `internal/agent/report.go`, `internal/agent/facts.go` | `go test -v ./internal/agent -run 'TestLoopRun\|TestDefaultOutputTokenBudget\|TestV2'` |
+| Agent/Fixed 共享步骤执行与审计 | `internal/agent/execution.go`, `internal/agent/fixed_workflow.go` | `go test -v ./internal/agent -run 'TestLoopRun\|TestRunFixedWorkflow'` |
+| 离线 DemoMock 与脚本化 Mock | `internal/agent/demo_mock.go`, `internal/agent/llm.go` | `go test -v ./internal/agent -run 'TestDemoMock\|TestLoopRun'` |
 | 观测缺口与 NO_ANOMALY 边界 | `internal/agent/observation_gap.go`, `internal/agent/observation_gap_test.go` | `go test -v ./internal/agent -run 'TestNoAnomaly\|TestObservationGap\|TestFixedWorkflow.*ObservationGap'` |
 | 离线评测与多实例压测 | `internal/eval/scorer.go`, `cmd/eval/main.go`, `cmd/bench/main.go` | `go test -v ./internal/eval ./cmd/bench` |
 | 跨用户 404 越权防护 | `internal/repo/ticket.go`, `internal/service/job.go` | `TestAcceptance_CrossUserAccessDenied` |

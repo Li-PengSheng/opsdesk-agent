@@ -299,7 +299,7 @@ func TestLoopTrimsOnlyOutboundHistoryAndKeepsFullAuditOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loop.Run(context.Background(), 8, 1); err != nil {
+	if _, err := loop.RunForJob(context.Background(), 8, 8, 1); err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if len(records) != 2 {

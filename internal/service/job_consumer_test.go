@@ -69,3 +69,25 @@ func TestSafeExecutionErrorMessageHidesExternalDetails(t *testing.T) {
 		})
 	}
 }
+
+func TestNewLeaseTokenGeneratesUniqueUUIDv4(t *testing.T) {
+	first, err := newLeaseToken()
+	if err != nil {
+		t.Fatalf("newLeaseToken() error = %v", err)
+	}
+	second, err := newLeaseToken()
+	if err != nil {
+		t.Fatalf("newLeaseToken() second error = %v", err)
+	}
+	if first == second {
+		t.Fatalf("newLeaseToken() returned duplicate token %q", first)
+	}
+	if len(first) != 36 || first[8] != '-' || first[13] != '-' || first[18] != '-' || first[23] != '-' || first[14] != '4' {
+		t.Fatalf("newLeaseToken() = %q, want canonical UUID v4", first)
+	}
+	switch first[19] {
+	case '8', '9', 'a', 'b':
+	default:
+		t.Fatalf("newLeaseToken() variant nibble = %q, want RFC 4122 8/9/a/b", first[19])
+	}
+}

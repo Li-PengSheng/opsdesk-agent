@@ -5,26 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"regexp"
-	"strings"
 	"time"
 )
 
 const (
 	// PromptVersion identifies the prompt contract recorded with LLM call traces.
 	PromptVersion = "v0.2"
-	// ReportVersionV2 identifies the v0.2 structured diagnosis report protocol.
-	ReportVersionV2 = "v0.2"
-	// DiagnosisStatusSupported means current observations satisfy the reported diagnosis.
-	DiagnosisStatusSupported = "SUPPORTED"
-	// DiagnosisStatusSuspected means evidence is relevant but the cause remains unconfirmed.
-	DiagnosisStatusSuspected = "SUSPECTED"
-	// DiagnosisStatusInconclusive means available observations cannot establish a conclusion.
-	DiagnosisStatusInconclusive = "INCONCLUSIVE"
-	// DiagnosisStatusNoAnomaly means successful current observations found no anomaly.
-	DiagnosisStatusNoAnomaly = "NO_ANOMALY"
-
 	// MaxToolCalls limits tool executions in one diagnosis.
 	MaxToolCalls = 10
 	// MaxLLMCalls limits model requests in one diagnosis.
@@ -43,14 +29,10 @@ const (
 )
 
 var (
-	causeCodePattern = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
-
 	// ErrToolCallBudgetExceeded indicates that a diagnosis tried to exceed its tool-call budget.
 	ErrToolCallBudgetExceeded = errors.New("tool call budget exceeded")
 	// ErrLLMCallBudgetExceeded indicates that a diagnosis tried to exceed its model-request budget.
 	ErrLLMCallBudgetExceeded = errors.New("llm call budget exceeded")
-	// ErrInvalidDiagnosisReport indicates that the model returned a malformed or unsupported report.
-	ErrInvalidDiagnosisReport = errors.New("invalid diagnosis report")
 	// ErrInvalidToolCall indicates that the model returned a malformed tool call.
 	ErrInvalidToolCall = errors.New("invalid tool call")
 	// ErrInvalidLoopConfig indicates that required loop dependencies or job identifiers are invalid.
@@ -120,26 +102,6 @@ func finalObservationMessages(ticketID int64, observations []toolObservation, in
 	return messages, nil
 }
 
-// DiagnosisReport is the validated, structured result returned by the Agent Loop.
-type DiagnosisReport struct {
-	Summary                string     `json:"summary"`
-	SuspectedRootCause     string     `json:"suspected_root_cause"`
-	Evidence               []Evidence `json:"evidence"`
-	RecommendedActions     []string   `json:"recommended_actions"`
-	NeedsHumanConfirmation bool       `json:"needs_human_confirmation"`
-	ReportVersion          string     `json:"report_version"`
-	DiagnosisStatus        string     `json:"diagnosis_status"`
-	CauseCode              string     `json:"cause_code"`
-}
-
-// Evidence cites a successful tool step; Fact is populated only by resolving a model citation.
-type Evidence struct {
-	StepNo int    `json:"step_no"`
-	FactID string `json:"fact_id,omitempty"`
-	Detail string `json:"detail"`
-	Fact   *Fact  `json:"fact,omitempty"`
-}
-
 // Loop coordinates bounded LLM requests, allowlisted tools, and fenced step recording.
 type Loop struct {
 	llm         LLMClient
@@ -187,7 +149,7 @@ cause_code 只能从所有案例共享的标准故障分类词表中选一个：
 - needs_human_confirmation：必填布尔值，只能是 true 或 false，不能省略或为 null。
 不要添加额外字段，不要输出 Markdown 代码块（尤其是带 json 标记的代码块），也不要在 JSON 前后输出任何其他文字。`
 
-// SetLLMCallRecorder configures optional model-call tracing before Run or RunForJob starts.
+// SetLLMCallRecorder configures optional model-call tracing before RunForJob starts.
 func (l *Loop) SetLLMCallRecorder(recorder LLMCallRecorder) {
 	if l != nil {
 		l.llmRecorder = recorder
@@ -202,12 +164,6 @@ func initialMessages(ticketID int64) []Message {
 			Content: fmt.Sprintf("请诊断 ticket_id=%d。需要时使用提供的只读工具，并按要求返回 JSON。", ticketID),
 		},
 	}
-}
-
-// Run executes one bounded diagnosis, using ticketID as a compatibility job scope.
-// Call RunForJob when the persisted job ID is available.
-func (l *Loop) Run(ctx context.Context, ticketID int64, attemptNo int32) ([]byte, error) {
-	return l.RunForJob(ctx, ticketID, ticketID, attemptNo)
 }
 
 // RunForJob executes one bounded diagnosis with facts scoped to the persisted job and attempt.
@@ -225,9 +181,11 @@ func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo i
 	// they are never eligible to support report evidence.
 	succeededSteps := make(map[int]bool)
 	callHistory := make(map[string]toolCallHistory)
-	observations := make([]toolObservation, 0, MaxToolCalls)
 	factIndex := NewFactIndex(jobID, attemptNo)
 	observationGaps := newObservationGapTracker()
+	stepExecutor := newToolStepExecutor(
+		ctx, jobID, attemptNo, l.registry, l.recorder, succeededSteps, factIndex, observationGaps,
+	)
 	var eventSeq, callNo int32
 
 	for llmCalls := 0; llmCalls < MaxLLMCalls; llmCalls++ {
@@ -237,7 +195,7 @@ func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo i
 			// A final-only summary must not carry tool-call protocol messages while
 			// tools are disabled; send the audited observations as ordinary JSON instead.
 			var err error
-			requestMessages, err = finalObservationMessages(ticketID, observations, "工具调用次数已达上限。请基于这些已执行观测直接输出最终 JSON 报告，不要再调用工具。")
+			requestMessages, err = finalObservationMessages(ticketID, stepExecutor.observations, "工具调用次数已达上限。请基于这些已执行观测直接输出最终 JSON 报告，不要再调用工具。")
 			if err != nil {
 				return nil, err
 			}
@@ -311,92 +269,39 @@ func (l *Loop) RunForJob(ctx context.Context, jobID, ticketID int64, attemptNo i
 			callKey := toolCallKey(call.Name, canonicalInput)
 
 			executedSteps++
-			startedAt := time.Now()
+			eventSeq++
 			history := callHistory[callKey]
 			duplicate := history.blocksRetry()
-			var recordedToolName string
-			var recordedInput, output json.RawMessage
-			var toolErr error
+			var outcome stepOutcome
 			if duplicate {
 				// Do not re-enter a tool or expose its raw arguments on a replay.
 				// Unknown names retain the Registry's stable audit label.
-				recordedToolName = call.Name
+				recordedToolName := call.Name
 				if _, known := l.registry.tools[call.Name]; !known {
 					recordedToolName = "unknown_tool"
 				}
-				recordedInput = sanitizedToolInput("duplicate_tool_call", len(call.Arguments))
-				toolErr = errDuplicateToolCall
+				outcome, err = stepExecutor.recordRejected(
+					int32(executedSteps), eventSeq, recordedToolName,
+					sanitizedToolInput("duplicate_tool_call", len(call.Arguments)),
+					errDuplicateToolCall,
+				)
 			} else {
-				toolCtx, toolCancel := context.WithTimeout(ctx, toolCallTimeout)
-				recordedToolName, recordedInput, output, toolErr = l.registry.ExecuteAudited(toolCtx, call.Name, call.Arguments)
-				toolCancel()
+				outcome, err = stepExecutor.execute(int32(executedSteps), eventSeq, call, canonicalInput)
 			}
-			duration := time.Since(startedAt).Milliseconds()
-
-			var facts []Fact
-			if toolErr == nil && !json.Valid(output) {
-				toolErr = errInvalidToolOutput
-			}
-			if toolErr == nil {
-				output, facts, toolErr = attachExtractedFacts(int32(executedSteps), recordedToolName, output)
-			}
-
-			status := stepStatusSuccess
-			if toolErr != nil {
-				facts = nil
-				status = stepStatusFailed
-				output = safeToolErrorOutput(toolErr)
-			}
-
-			eventSeq++
-			record := StepRecord{
-				AttemptNo:  attemptNo,
-				StepNo:     int32(executedSteps),
-				EventSeq:   eventSeq,
-				ToolName:   recordedToolName,
-				InputJSON:  recordedInput,
-				OutputJSON: append(json.RawMessage(nil), output...),
-				Status:     status,
-				DurationMS: int32(duration),
-			}
-			if err := l.recorder(ctx, record); err != nil {
+			if err != nil {
 				return nil, err
 			}
-			// Evidence eligibility requires both a successful tool result and a
-			// successful audit write. Record only after the recorder returns so
-			// an unpersisted step can never be cited in the final report.
-			if status == stepStatusSuccess {
-				succeededSteps[executedSteps] = true
-				factIndex.RecordStep(jobID, attemptNo, int32(executedSteps), status, facts)
-			}
-			observationStatus := "success"
-			if status == stepStatusFailed {
-				observationStatus = "failed"
-			}
-			observations = append(observations, toolObservation{
-				StepNo:   int32(executedSteps),
-				ToolName: recordedToolName,
-				Status:   observationStatus,
-				Output:   append(json.RawMessage(nil), output...),
-			})
 			if !duplicate {
-				// A blocked duplicate never reached a tool, so it must not alter gaps.
-				observationGaps.recordResult(recordedToolName, canonicalInput, toolErr)
-				if status == stepStatusSuccess {
+				if outcome.toolErr == nil {
 					history.succeeded = true
-				} else if errors.Is(toolErr, context.DeadlineExceeded) {
+				} else if errors.Is(outcome.toolErr, context.DeadlineExceeded) {
 					history.timeoutFailures++
 				} else {
 					history.failed = true
 				}
 				callHistory[callKey] = history
 			}
-
-			messages = append(messages, Message{
-				Role:       "tool",
-				ToolCallID: call.ID,
-				Content:    string(output),
-			})
+			messages = append(messages, outcome.toolMessage(call.ID))
 		}
 	}
 
@@ -443,255 +348,4 @@ func canonicalToolArguments(args json.RawMessage) (string, error) {
 		return "", err
 	}
 	return string(canonical), nil
-}
-
-func sanitizedToolInput(reason string, rawBytes int) json.RawMessage {
-	input, _ := json.Marshal(struct {
-		Sanitized bool   `json:"sanitized"`
-		Reason    string `json:"reason"`
-		RawBytes  int    `json:"raw_bytes"`
-	}{
-		Sanitized: true,
-		Reason:    reason,
-		RawBytes:  rawBytes,
-	})
-	return input
-}
-
-func safeToolErrorOutput(err error) json.RawMessage {
-	reason := "tool execution failed"
-	switch {
-	case errors.Is(err, ErrUnknownTool):
-		reason = "unknown tool"
-	case errors.Is(err, ErrInvalidToolArg):
-		reason = "invalid tool arguments"
-	case errors.Is(err, ErrToolDataUnavailable):
-		reason = "tool data unavailable"
-	case errors.Is(err, ErrToolResultTooLarge):
-		reason = "tool result exceeds size limit"
-	case errors.Is(err, errDuplicateToolCall):
-		reason = "duplicate tool call; use previous result or query another source"
-	case errors.Is(err, context.DeadlineExceeded):
-		reason = "tool timed out"
-	}
-
-	output, _ := json.Marshal(struct {
-		Error string `json:"error"`
-	}{Error: reason})
-	return output
-}
-
-func parseDiagnosisReport(
-	content string,
-	succeededSteps map[int]bool,
-	factIndex *FactIndex,
-	jobID int64,
-	attemptNo int32,
-	observationGaps *observationGapTracker,
-) (DiagnosisReport, error) {
-	// The private fact-free rawEvidence wire type is intentional: DisallowUnknownFields
-	// must reject a model-supplied "fact" object rather than trusting fabricated values.
-	type rawEvidence struct {
-		StepNo int    `json:"step_no"`
-		FactID string `json:"fact_id"`
-		Detail string `json:"detail"`
-	}
-	// Keep the boolean pointer only at the decode boundary so omitted/null differs from false.
-	var raw struct {
-		Summary                string          `json:"summary"`
-		SuspectedRootCause     string          `json:"suspected_root_cause"`
-		Evidence               []rawEvidence   `json:"evidence"`
-		RecommendedActions     []string        `json:"recommended_actions"`
-		NeedsHumanConfirmation *bool           `json:"needs_human_confirmation"`
-		ReportVersion          json.RawMessage `json:"report_version"`
-		DiagnosisStatus        json.RawMessage `json:"diagnosis_status"`
-		CauseCode              json.RawMessage `json:"cause_code"`
-	}
-
-	dec := json.NewDecoder(strings.NewReader(content))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&raw); err != nil {
-		return DiagnosisReport{}, fmt.Errorf("%w: invalid JSON", ErrInvalidDiagnosisReport)
-	}
-
-	// Reject a second JSON value or any non-whitespace trailing content.
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return DiagnosisReport{}, fmt.Errorf("%w: trailing content", ErrInvalidDiagnosisReport)
-	}
-
-	if raw.NeedsHumanConfirmation == nil {
-		return DiagnosisReport{}, fmt.Errorf("%w: needs_human_confirmation is required", ErrInvalidDiagnosisReport)
-	}
-	if strings.TrimSpace(raw.Summary) == "" {
-		return DiagnosisReport{}, fmt.Errorf("%w: summary is required", ErrInvalidDiagnosisReport)
-	}
-	if strings.TrimSpace(raw.SuspectedRootCause) == "" {
-		return DiagnosisReport{}, fmt.Errorf("%w: suspected_root_cause is required", ErrInvalidDiagnosisReport)
-	}
-	if len(raw.RecommendedActions) == 0 {
-		return DiagnosisReport{}, fmt.Errorf("%w: recommended_actions is required", ErrInvalidDiagnosisReport)
-	}
-	for _, action := range raw.RecommendedActions {
-		if strings.TrimSpace(action) == "" {
-			return DiagnosisReport{}, fmt.Errorf("%w: recommended action is empty", ErrInvalidDiagnosisReport)
-		}
-	}
-
-	// New reports are always v0.2: every protocol field must be explicitly present and valid.
-	// There is deliberately no fallback to the historical five-field shape, because probing
-	// field presence would let a model opt out of strict evidence validation by omission.
-	reportVersion, err := decodeReportProtocolString(raw.ReportVersion, "report_version")
-	if err != nil {
-		return DiagnosisReport{}, err
-	}
-	if reportVersion != ReportVersionV2 {
-		return DiagnosisReport{}, fmt.Errorf("%w: unsupported report_version", ErrInvalidDiagnosisReport)
-	}
-	diagnosisStatus, err := decodeReportProtocolString(raw.DiagnosisStatus, "diagnosis_status")
-	if err != nil {
-		return DiagnosisReport{}, err
-	}
-	if !isDiagnosisStatus(diagnosisStatus) {
-		return DiagnosisReport{}, fmt.Errorf("%w: invalid diagnosis_status", ErrInvalidDiagnosisReport)
-	}
-	causeCode, err := decodeReportProtocolString(raw.CauseCode, "cause_code")
-	if err != nil {
-		return DiagnosisReport{}, err
-	}
-	if !causeCodePattern.MatchString(causeCode) {
-		return DiagnosisReport{}, fmt.Errorf("%w: invalid cause_code", ErrInvalidDiagnosisReport)
-	}
-
-	evidence := make([]Evidence, len(raw.Evidence))
-	citations := make([]FactCitation, 0, len(raw.Evidence))
-	citationPositions := make([]int, 0, len(raw.Evidence))
-	for idx, candidate := range raw.Evidence {
-		if candidate.FactID == "" {
-			// Only a registered successful step with no citable facts may use detail-only
-			// evidence; it stays step-level evidence and never satisfies current-observation rules.
-			if !validReportStepNo(candidate.StepNo) || !succeededSteps[candidate.StepNo] || strings.TrimSpace(candidate.Detail) == "" {
-				return DiagnosisReport{}, fmt.Errorf("%w: invalid evidence", ErrInvalidDiagnosisReport)
-			}
-			state, err := factIndex.StepFactState(jobID, attemptNo, candidate.StepNo)
-			if err != nil {
-				return DiagnosisReport{}, err
-			}
-			switch state {
-			case FactStepNoFacts:
-			case FactStepHasFacts:
-				return DiagnosisReport{}, fmt.Errorf("%w: evidence for step with facts requires fact_id", ErrInvalidDiagnosisReport)
-			default:
-				// Never downgrade an unknown index state into a factless path.
-				return DiagnosisReport{}, fmt.Errorf("%w: fact index state unavailable", ErrInvalidDiagnosisReport)
-			}
-			evidence[idx] = Evidence{StepNo: candidate.StepNo, Detail: candidate.Detail}
-			continue
-		}
-		citations = append(citations, FactCitation{StepNo: candidate.StepNo, FactID: candidate.FactID})
-		citationPositions = append(citationPositions, idx)
-	}
-
-	if len(citations) > 0 {
-		resolved, err := factIndex.ResolveCitations(jobID, attemptNo, citations)
-		if err != nil {
-			return DiagnosisReport{}, err
-		}
-		for idx, fact := range resolved {
-			factCopy := fact
-			position := citationPositions[idx]
-			// Rebuild detail from the verified Fact; any model-supplied detail is ignored.
-			evidence[position] = Evidence{
-				StepNo: citations[idx].StepNo,
-				FactID: citations[idx].FactID,
-				Detail: formatFactEvidenceDetail(fact),
-				Fact:   &factCopy,
-			}
-		}
-	}
-
-	hasCurrentObservation := false
-	for _, item := range evidence {
-		if item.Fact != nil && isCurrentObservationFact(item.Fact.Kind) {
-			hasCurrentObservation = true
-			break
-		}
-	}
-	switch diagnosisStatus {
-	case DiagnosisStatusSupported:
-		if !hasCurrentObservation {
-			return DiagnosisReport{}, fmt.Errorf("%w: %s requires current observation evidence", ErrInvalidDiagnosisReport, diagnosisStatus)
-		}
-	case DiagnosisStatusNoAnomaly:
-		if !hasCurrentObservation {
-			return DiagnosisReport{}, fmt.Errorf("%w: %s requires current observation evidence", ErrInvalidDiagnosisReport, diagnosisStatus)
-		}
-		// Other successful observations cannot hide a current-attempt query
-		// that failed and was never recovered; report rejection keeps the
-		// model from turning incomplete coverage into a healthy conclusion.
-		if observationGaps.hasUnresolved() {
-			return DiagnosisReport{}, fmt.Errorf("%w: %s cannot ignore unresolved observation failures", ErrInvalidDiagnosisReport, diagnosisStatus)
-		}
-	case DiagnosisStatusSuspected:
-		if len(evidence) == 0 {
-			return DiagnosisReport{}, fmt.Errorf("%w: SUSPECTED requires evidence", ErrInvalidDiagnosisReport)
-		}
-	case DiagnosisStatusInconclusive:
-		// Missing or conflicting observations are valid reasons to stop without evidence.
-	}
-
-	return DiagnosisReport{
-		Summary:                raw.Summary,
-		SuspectedRootCause:     raw.SuspectedRootCause,
-		Evidence:               evidence,
-		RecommendedActions:     raw.RecommendedActions,
-		NeedsHumanConfirmation: *raw.NeedsHumanConfirmation,
-		ReportVersion:          reportVersion,
-		DiagnosisStatus:        diagnosisStatus,
-		CauseCode:              causeCode,
-	}, nil
-}
-
-func decodeReportProtocolString(raw json.RawMessage, field string) (string, error) {
-	if len(raw) == 0 || strings.TrimSpace(string(raw)) == "null" {
-		return "", fmt.Errorf("%w: %s is required and must be a string", ErrInvalidDiagnosisReport, field)
-	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return "", fmt.Errorf("%w: %s must be a string", ErrInvalidDiagnosisReport, field)
-	}
-	return value, nil
-}
-
-func isDiagnosisStatus(status string) bool {
-	switch status {
-	case DiagnosisStatusSupported, DiagnosisStatusSuspected, DiagnosisStatusInconclusive, DiagnosisStatusNoAnomaly:
-		return true
-	default:
-		return false
-	}
-}
-
-func isCurrentObservationFact(kind string) bool {
-	switch kind {
-	case "metric", "log_group", "deployment", "dependency":
-		return true
-	default:
-		return false
-	}
-}
-
-func formatFactEvidenceDetail(fact Fact) string {
-	label := fact.Name
-	if fact.Service != "" {
-		label = fact.Service + " " + label
-	}
-	return label + "=" + fact.FormatValue()
-}
-
-// validReportStepNo rejects values that cannot round-trip to a positive int32
-// step key; otherwise a large model-supplied step_no could truncate into an
-// existing step and match the wrong evidence.
-func validReportStepNo(stepNo int) bool {
-	return stepNo >= 1 && int64(stepNo) <= int64(^uint32(0)>>1)
 }

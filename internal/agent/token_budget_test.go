@@ -21,8 +21,8 @@ func TestDefaultOutputTokenBudgetSharedByLoopAndFixedWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loop.Run(context.Background(), 1, 1); err != nil {
-		t.Fatalf("Loop.Run() error = %v", err)
+	if _, err := loop.RunForJob(context.Background(), 1, 1, 1); err != nil {
+		t.Fatalf("Loop.RunForJob() error = %v", err)
 	}
 
 	fixedLLM := NewScriptedMockLLMClient([]MockStep{
@@ -32,8 +32,8 @@ func TestDefaultOutputTokenBudgetSharedByLoopAndFixedWorkflow(t *testing.T) {
 		},
 	})
 	registry, _ := fixedWorkflowTestRegistry("")
-	if _, err := RunFixedWorkflow(context.Background(), fixedLLM, registry, func(context.Context, StepRecord) error { return nil }, 1, "gateway-api", 1); err != nil {
-		t.Fatalf("RunFixedWorkflow() error = %v", err)
+	if _, err := RunFixedWorkflowForJob(context.Background(), fixedLLM, registry, func(context.Context, StepRecord) error { return nil }, 1, 1, "gateway-api", 1); err != nil {
+		t.Fatalf("RunFixedWorkflowForJob() error = %v", err)
 	}
 
 	if loopMaxTokens != 2048 || fixedMaxTokens != 2048 || loopMaxTokens != fixedMaxTokens {
@@ -56,8 +56,8 @@ func TestExplicitOutputTokenBudgetOverridesDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loop.Run(context.Background(), 1, 1); err != nil {
-		t.Fatalf("Loop.Run() error = %v", err)
+	if _, err := loop.RunForJob(context.Background(), 1, 1, 1); err != nil {
+		t.Fatalf("Loop.RunForJob() error = %v", err)
 	}
 	if got != 512 {
 		t.Fatalf("ChatRequest.MaxTokens = %d, want explicit 512", got)

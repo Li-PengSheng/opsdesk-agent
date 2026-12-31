@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
 	"log/slog"
 	"time"
@@ -39,19 +38,6 @@ func NewOutboxPublisher(outbox *repo.OutboxRepo, mqURL, queueName string) *Outbo
 		publishTimeout: 5 * time.Second,
 		publishLease:   5 * time.Minute,
 	}
-}
-
-func newPublishToken() (string, error) {
-	var token [16]byte
-	if _, err := rand.Read(token[:]); err != nil {
-		return "", err
-	}
-	token[6] = (token[6] & 0x0f) | 0x40
-	token[8] = (token[8] & 0x3f) | 0x80
-	return fmt.Sprintf(
-		"%08x-%04x-%04x-%04x-%012x",
-		token[0:4], token[4:6], token[6:8], token[8:10], token[10:16],
-	), nil
 }
 
 // backoff exponentially delays retries and saturates before shifting can overflow.
@@ -134,7 +120,7 @@ func (p *OutboxPublisher) Run(ctx context.Context) error {
 // PublishOnce claims a bounded batch in a short transaction, then publishes sequentially outside
 // that transaction. A fresh token fences both terminal and retry writes for this scan.
 func (p *OutboxPublisher) PublishOnce(ctx context.Context) error {
-	publishToken, err := newPublishToken()
+	publishToken, err := newLeaseToken()
 	if err != nil {
 		return fmt.Errorf("create outbox publish token: %w", err)
 	}
@@ -144,7 +130,7 @@ func (p *OutboxPublisher) PublishOnce(ctx context.Context) error {
 	}
 
 	var firstErr error
-	for _, event := range events {
+	for i, event := range events {
 		// Shutdown stops the next send; any unprocessed claims become reclaimable after their lease.
 		if err := ctx.Err(); err != nil {
 			return err
@@ -154,13 +140,20 @@ func (p *OutboxPublisher) PublishOnce(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			// A connection failure means the whole remaining batch cannot publish.
+			// Retry only the current failed event with an incremented attempt; release
+			// unattempted events without counting them as individual publish failures.
+			delay := backoff(event.PublishAttempts + 1)
 			if retryErr := p.scheduleRetry(ctx, event, publishToken, err); retryErr != nil && firstErr == nil {
 				firstErr = retryErr
+			}
+			if releaseErr := p.releaseUnsent(ctx, events[i+1:], publishToken, delay, err); releaseErr != nil && firstErr == nil {
+				firstErr = releaseErr
 			}
 			if firstErr == nil {
 				firstErr = err
 			}
-			continue
+			return firstErr
 		}
 
 		publishCtx, cancel := context.WithTimeout(ctx, p.publishTimeout)
@@ -194,6 +187,35 @@ func (p *OutboxPublisher) PublishOnce(ctx context.Context) error {
 		}
 	}
 	return firstErr
+}
+
+// releaseUnsent returns claimed events that were never attempted to PENDING with a fenced batch
+// update. Attempts stay unchanged because only the current failed event counts as a failure.
+func (p *OutboxPublisher) releaseUnsent(
+	ctx context.Context,
+	events []repo.OutboxEvent,
+	publishToken string,
+	delay time.Duration,
+	cause error,
+) error {
+	if len(events) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(events))
+	for _, event := range events {
+		ids = append(ids, event.ID)
+	}
+	released, err := p.outbox.ReleasePendingBatchFenced(ctx, ids, publishToken, delay, cause.Error())
+	if err != nil {
+		return fmt.Errorf("release %d unsent outbox events after %v: %w", len(events), cause, err)
+	}
+	if released != int64(len(events)) {
+		slog.Warn(
+			"some unsent outbox events were not released because lease ownership changed",
+			"requested", len(events), "released", released,
+		)
+	}
+	return nil
 }
 
 // scheduleRetry persists the next availability time; attempts are returned after the DB increment

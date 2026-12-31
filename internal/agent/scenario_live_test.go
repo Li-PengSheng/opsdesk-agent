@@ -61,7 +61,7 @@ func TestScenarioLiveB1(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
-			reportJSON, runErr := loop.Run(ctx, 1, 1)
+			reportJSON, runErr := loop.RunForJob(ctx, 1, 1, 1)
 
 			for _, record := range records {
 				t.Logf("step_no=%d tool_name=%s input_json=%s status=%d", record.StepNo, record.ToolName, record.InputJSON, record.Status)
@@ -71,13 +71,13 @@ func TestScenarioLiveB1(t *testing.T) {
 			}
 			if runErr != nil {
 				// Report only a safe sentinel category, never provider response bodies or request metadata.
-				t.Fatalf("Loop.Run failed: %s", scenarioLiveErrorCategory(runErr))
+				t.Fatalf("Loop.RunForJob failed: %s", scenarioLiveErrorCategory(runErr))
 			}
 			if len(records) > MaxToolCalls {
 				t.Fatalf("recorded %d tool steps, budget is %d", len(records), MaxToolCalls)
 			}
 			if !json.Valid(reportJSON) {
-				t.Fatalf("Loop.Run returned invalid report JSON: %s", reportJSON)
+				t.Fatalf("Loop.RunForJob returned invalid report JSON: %s", reportJSON)
 			}
 
 			var report DiagnosisReport
@@ -220,14 +220,14 @@ func TestScenarioCompareFixedVsAgent(t *testing.T) {
 			}
 
 			fixed := runGroup("fixed", func(ctx context.Context, recorder StepRecorder) ([]byte, error) {
-				return RunFixedWorkflow(ctx, client, registry, recorder, 1, sc.Ticket.ServiceName, 1)
+				return RunFixedWorkflowForJob(ctx, client, registry, recorder, 1, 1, sc.Ticket.ServiceName, 1)
 			})
 			runGroup("agent", func(ctx context.Context, recorder StepRecorder) ([]byte, error) {
 				loop, err := NewLoop(client, registry, recorder, defaultMaxTokens)
 				if err != nil {
 					return nil, err
 				}
-				return loop.Run(ctx, 1, 1)
+				return loop.RunForJob(ctx, 1, 1, 1)
 			})
 			if fixed.err == nil && len(fixed.records) != len(fixedWorkflowToolNames) {
 				t.Errorf("fixed workflow recorded %d steps, want %d", len(fixed.records), len(fixedWorkflowToolNames))

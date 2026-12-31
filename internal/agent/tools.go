@@ -91,22 +91,6 @@ func (r *Registry) Definitions() []ToolDefinition {
 	return defs
 }
 
-// Execute dispatches only registered tools and rejects successful results larger than 16 KiB.
-func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
-	tool, exists := r.tools[name]
-	if !exists {
-		return nil, ErrUnknownTool
-	}
-	result, err := tool.Execute(ctx, args)
-	if err != nil {
-		return nil, err
-	}
-	if len(result) > maxToolResultBytes {
-		return nil, ErrToolResultTooLarge
-	}
-	return result, nil
-}
-
 // ExecuteAudited dispatches a tool while returning only normalized or sanitized audit fields.
 // Unknown names are resolved before tool-specific argument validation and never escape to storage.
 func (r *Registry) ExecuteAudited(
