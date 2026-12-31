@@ -497,6 +497,12 @@ B4 真实模型三例实测由 `internal/agent/scenario_live_test.go` 提供，�
 
 成功工具返回合法 JSON 对象时，Agent 按固定顺序调用 `ExtractStepFacts`，将稳定的 `fact_id` 与原始观测值注入同一工具输出的 `facts` 数组；注入后仍执行 16 KiB 输出上限。扩展后的 JSON 同时写入 `job_steps.output_json` 并作为工具结果返回模型，不新增事实表。只有 `StepRecorder` 成功持久化的成功步骤才调用 `FactIndex.RecordStep`。
 
+默认 `query_service_metrics` 的事实提取（F1.0）：支持 `qps`、`p95_latency_ms`、`p99_latency_ms`、`error_rate_5xx`、`connection_pool_usage_percent`、`connection_waiters`、`connection_wait_queue_trend`，以及新增的 `cpu_usage_percent`、`memory_usage_percent`、`gpu_memory_percent`、`queue_depth`。新增四项 `Fact.Kind` 均为 `metric`；CPU、内存、GPU 使用 `%` 单位，队列深度使用 `count` 单位；继续沿用 `supportedFactSource`（fixture 不标记为 live）、原始数值、`service_name` 与 `window`/`observed_at` 语义。提取顺序固定为：先按现有顺序处理原有七个固定指标，再按名称排序处理 `signals`，最后按 `cpu_usage_percent`、`memory_usage_percent`、`gpu_memory_percent`、`queue_depth` 的固定顺序处理新增直接字段。对仅包含原有指标或仅包含 `signals` 的输入，修改前后的事实 ID、名称、数值和顺序必须保持不变。
+
+默认 fixture 的数值字段使用 Go 零值，当前无法完整区分“未配置/不适用”与“真实零值”；本轮沿用既有非零提取策略：新增字段缺失、为 `null` 或为默认零值时不生成 Fact，非零值才生成 Fact。该策略用于保持 fixture 兼容，不宣称真实业务中的数值 `0` 永远没有意义；不修改既有指标零值语义、`serviceMetricsFixture` 结构或工具协议。
+
+同名去重与冲突处理：按上述提取顺序维护已生成事实名称集合；已由 `signals` 成功提取的同名非零指标，不再由新增直接字段重复提取；只有直接字段提供时正常生成带单位 Fact；只有 `signals` 提供时保持已有行为；`signals` 中未实际提取的零值不占位，不阻止有效直接字段被提取。若 `signals` 与新增直接字段同名且均为非零（包括数值冲突），保留 `signals` 事实并跳过新增直接字段，不生成相互矛盾的重复事实，也不覆盖 `signals` 值。原有七个固定指标与 `signals` 同名时，保留已生成的原有直接事实并跳过重复 signal，保持既有旧事实顺序和编号。注入新增 Facts 后仍受 16 KiB 工具输出上限约束。当前默认 fixture 工具只输出直接字段且无 `signals`，场景工具只输出 `signals` 且不输出这四个直接字段，因此现有两种工具协议下不会同时产生同名来源；上述去重用于防御混合输入。
+
 生产 Worker 使用 `Loop.RunForJob(job_id, ticket_id, attempt_no)` 绑定本轮索引；原 `Run` 保留兼容并以 `ticket_id` 作为 job scope。固定流程提供 `RunFixedWorkflowForJob`，旧 `RunFixedWorkflow` 签名保留并使用 ticket ID 作为兼容 scope。索引查询必须匹配 job、attempt、step 和 fact ID，失败步骤不入索引；`fact_id` 重复或不属于本轮均拒绝。
 
 报告解码使用不含 `fact` 字段的私有 evidence 类型并启用未知字段拒绝。模型可以只提交 `{ "step_no": 4, "fact_id": "s4_f1" }`；程序从本轮索引回填原始 `Fact`，并按服务、事实名和值生成 `detail`。没有 `fact_id` 的旧/mock 报告继续使用 A1 规则：必须引用成功步骤且提供非空 `detail`。模型伪造的 `fact` 对象始终拒绝。

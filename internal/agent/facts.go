@@ -102,6 +102,10 @@ func ExtractStepFacts(stepNo int32, toolName string, output json.RawMessage) []F
 				ConnectionPoolUsagePct   *float64           `json:"connection_pool_usage_percent"`
 				ConnectionWaiters        *int               `json:"connection_waiters"`
 				ConnectionWaitQueueTrend *string            `json:"connection_wait_queue_trend"`
+				CPUUsagePercent          *float64           `json:"cpu_usage_percent"`
+				MemoryUsagePercent       *float64           `json:"memory_usage_percent"`
+				GPUMemoryPercent         *float64           `json:"gpu_memory_percent"`
+				QueueDepth               *int               `json:"queue_depth"`
 				Signals                  map[string]float64 `json:"signals"`
 			} `json:"metrics"`
 		}
@@ -110,26 +114,39 @@ func ExtractStepFacts(stepNo int32, toolName string, output json.RawMessage) []F
 		}
 		source := supportedFactSource(result.Source, "fixture")
 		metric := result.Metrics
+		// Preserve the existing direct->signals order and IDs. New default-fixture
+		// fields are appended after signals; dedupe by name so a non-zero signal keeps
+		// precedence without emitting duplicate/conflicting facts, while zero
+		// signals do not reserve a name. Missing, null, and default-zero fields are
+		// intentionally skipped to match the existing fixture compatibility policy.
+		emitted := make(map[string]struct{}, len(metric.Signals)+11)
+		appendMetric := func(name string, value any, unit string) {
+			if _, exists := emitted[name]; exists {
+				return
+			}
+			emitted[name] = struct{}{}
+			appendFact("metric", name, value, unit, result.Window, result.ServiceName, source)
+		}
 		if metric.QPS != nil && *metric.QPS != 0 {
-			appendFact("metric", "qps", *metric.QPS, "qps", result.Window, result.ServiceName, source)
+			appendMetric("qps", *metric.QPS, "qps")
 		}
 		if metric.P95LatencyMS != nil && *metric.P95LatencyMS != 0 {
-			appendFact("metric", "p95_latency_ms", *metric.P95LatencyMS, "ms", result.Window, result.ServiceName, source)
+			appendMetric("p95_latency_ms", *metric.P95LatencyMS, "ms")
 		}
 		if metric.P99LatencyMS != nil && *metric.P99LatencyMS != 0 {
-			appendFact("metric", "p99_latency_ms", *metric.P99LatencyMS, "ms", result.Window, result.ServiceName, source)
+			appendMetric("p99_latency_ms", *metric.P99LatencyMS, "ms")
 		}
 		if metric.ErrorRate5xx != nil && *metric.ErrorRate5xx != 0 {
-			appendFact("metric", "error_rate_5xx", *metric.ErrorRate5xx, "ratio", result.Window, result.ServiceName, source)
+			appendMetric("error_rate_5xx", *metric.ErrorRate5xx, "ratio")
 		}
 		if metric.ConnectionPoolUsagePct != nil && *metric.ConnectionPoolUsagePct != 0 {
-			appendFact("metric", "connection_pool_usage_percent", *metric.ConnectionPoolUsagePct, "%", result.Window, result.ServiceName, source)
+			appendMetric("connection_pool_usage_percent", *metric.ConnectionPoolUsagePct, "%")
 		}
 		if metric.ConnectionWaiters != nil && *metric.ConnectionWaiters != 0 {
-			appendFact("metric", "connection_waiters", *metric.ConnectionWaiters, "count", result.Window, result.ServiceName, source)
+			appendMetric("connection_waiters", *metric.ConnectionWaiters, "count")
 		}
 		if metric.ConnectionWaitQueueTrend != nil && *metric.ConnectionWaitQueueTrend != "" {
-			appendFact("metric", "connection_wait_queue_trend", *metric.ConnectionWaitQueueTrend, "", result.Window, result.ServiceName, source)
+			appendMetric("connection_wait_queue_trend", *metric.ConnectionWaitQueueTrend, "")
 		}
 		signalNames := make([]string, 0, len(metric.Signals))
 		for name := range metric.Signals {
@@ -139,8 +156,20 @@ func ExtractStepFacts(stepNo int32, toolName string, output json.RawMessage) []F
 		for _, name := range signalNames {
 			value := metric.Signals[name]
 			if value != 0 {
-				appendFact("metric", name, value, "", result.Window, result.ServiceName, source)
+				appendMetric(name, value, "")
 			}
+		}
+		if metric.CPUUsagePercent != nil && *metric.CPUUsagePercent != 0 {
+			appendMetric("cpu_usage_percent", *metric.CPUUsagePercent, "%")
+		}
+		if metric.MemoryUsagePercent != nil && *metric.MemoryUsagePercent != 0 {
+			appendMetric("memory_usage_percent", *metric.MemoryUsagePercent, "%")
+		}
+		if metric.GPUMemoryPercent != nil && *metric.GPUMemoryPercent != 0 {
+			appendMetric("gpu_memory_percent", *metric.GPUMemoryPercent, "%")
+		}
+		if metric.QueueDepth != nil && *metric.QueueDepth != 0 {
+			appendMetric("queue_depth", *metric.QueueDepth, "count")
 		}
 
 	case "query_service_logs":
