@@ -37,7 +37,7 @@ func fixedWorkflowTestRegistry(failedTool string) (*Registry, map[string]*int) {
 // This regression test locks the fixed comparator to the same six audited
 // tools while proving the final model receives their ordered results only once.
 func TestRunFixedWorkflowExecutesSixStepsInOrder(t *testing.T) {
-	const finalReport = `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":1,"detail":"ticket"},{"step_no":6,"detail":"runbook"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`
+	const finalReport = `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"unknown","evidence":[{"step_no":1,"detail":"ticket"},{"step_no":6,"detail":"runbook"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`
 	llmCalls := 0
 	var records []StepRecord
 	llm := NewScriptedMockLLMClient([]MockStep{
@@ -117,7 +117,7 @@ func TestRunFixedWorkflowExecutesSixStepsInOrder(t *testing.T) {
 // but the shared parser must still reject a report that cites that step.
 // This regression test keeps the fixed comparator on the same fact citation and backfill path as Loop.RunForJob.
 func TestRunFixedWorkflowInjectsAndResolvesFacts(t *testing.T) {
-	const finalReport = `{"summary":"pool pressure","suspected_root_cause":"postgres pool saturation","evidence":[{"step_no":2,"fact_id":"s2_f1"}],"recommended_actions":["inspect pool limits"],"needs_human_confirmation":true}`
+	const finalReport = `{"report_version":"v0.2","summary":"pool pressure","suspected_root_cause":"postgres pool saturation","diagnosis_status":"SUPPORTED","cause_code":"pool_exhausted","evidence":[{"step_no":2,"fact_id":"s2_f1"}],"recommended_actions":["inspect pool limits"],"needs_human_confirmation":true}`
 	tools := make([]Tool, 0, len(fixedWorkflowToolNames))
 	for _, name := range fixedWorkflowToolNames {
 		result := json.RawMessage(`{"ok":true}`)
@@ -186,7 +186,7 @@ func TestRunFixedWorkflowExcludesFailedStepFromEvidence(t *testing.T) {
 			if len(summary.Steps) != 6 || summary.Steps[2].Status != "failed" || string(summary.Steps[2].Output) != `{"error":"tool timed out"}` {
 				t.Errorf("failed log observation = %+v", summary.Steps[2])
 			}
-			return ChatResponse{Content: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":3,"detail":"timed out logs"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"unknown","evidence":[{"step_no":3,"detail":"timed out logs"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 	registry, calls := fixedWorkflowTestRegistry("query_service_logs")
@@ -214,7 +214,7 @@ func TestRunFixedWorkflowStopsOnRecorderFailure(t *testing.T) {
 	llm := NewScriptedMockLLMClient([]MockStep{
 		func(context.Context, ChatRequest) (ChatResponse, error) {
 			llmCalls++
-			return ChatResponse{Content: `{"summary":"summary","suspected_root_cause":"cause","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 	registry, calls := fixedWorkflowTestRegistry("")

@@ -399,7 +399,7 @@ func TestAcceptance_IdempotencyAndConflict(t *testing.T) {
 		t.Fatalf("same key on another ticket error = %v, want ErrIdempotencyConflict", err)
 	}
 
-	if _, err := env.ticket.UpdateStatus(ctx, userID, ticket.ID, repo.TicketStatusResolved); err != nil {
+	if _, err := env.ticket.UpdateStatus(ctx, userID, ticket.ID, repo.TicketStatusInProgress, repo.TicketStatusResolved); err != nil {
 		t.Fatalf("resolve ticket: %v", err)
 	}
 	if _, err := env.jobs.SubmitDiagnosis(ctx, userID, ticket.ID, "new-"+suffix, []byte(`{}`)); !errors.Is(err, service.ErrInvalidStatus) {
@@ -409,6 +409,225 @@ func TestAcceptance_IdempotencyAndConflict(t *testing.T) {
 	if err != nil || resolvedReplay.ID != firstJobID {
 		t.Fatalf("replay after resolve = job %d, err %v; want original job %d", resolvedReplay.ID, err, firstJobID)
 	}
+}
+
+func waitForLockedQuery(t *testing.T, ctx context.Context, env *acceptanceEnv, pattern string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiting int
+		err := env.pool.QueryRow(ctx, `
+			SELECT count(*)
+			FROM pg_stat_activity
+			WHERE datname = current_database()
+			  AND wait_event_type = 'Lock'
+			  AND query LIKE $1
+		`, pattern).Scan(&waiting)
+		if err == nil && waiting >= want {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %d blocked query(s) matching %q", want, pattern)
+}
+
+// Ticket status transitions must be atomic CAS updates: a stale request may not
+// overwrite a newer state, while a concurrent request for the same target is an
+// idempotent replay rather than a 500 or lost update.
+func TestAcceptance_TicketStatusCASAndTransitions(t *testing.T) {
+	env := newAcceptanceEnv(t)
+	svc := service.NewTicketService(env.ticket)
+	suffix := newSuffix(t)
+	userID := env.createUser(t, suffix)
+	otherUserID := env.createUser(t, "other-"+suffix)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	t.Run("normal transitions replay and invalid transitions", func(t *testing.T) {
+		ticket := env.createTicket(t, userID, "status-normal")
+		if _, err := svc.UpdateStatus(ctx, userID, ticket.ID, repo.TicketStatusResolved); !errors.Is(err, service.ErrInvalidStatus) {
+			t.Fatalf("skip transition error = %v, want ErrInvalidStatus", err)
+		}
+		inProgress, err := svc.UpdateStatus(ctx, userID, ticket.ID, repo.TicketStatusInProgress)
+		if err != nil || inProgress.Status != repo.TicketStatusInProgress {
+			t.Fatalf("OPEN -> IN_PROGRESS = %+v, %v", inProgress, err)
+		}
+		replay, err := svc.UpdateStatus(ctx, userID, ticket.ID, repo.TicketStatusInProgress)
+		if err != nil || replay.Status != repo.TicketStatusInProgress || !replay.UpdatedAt.Equal(inProgress.UpdatedAt) {
+			t.Fatalf("IN_PROGRESS replay = %+v, %v; want no-op timestamp", replay, err)
+		}
+		resolved, err := svc.UpdateStatus(ctx, userID, ticket.ID, repo.TicketStatusResolved)
+		if err != nil || resolved.Status != repo.TicketStatusResolved {
+			t.Fatalf("IN_PROGRESS -> RESOLVED = %+v, %v", resolved, err)
+		}
+		if _, err := svc.UpdateStatus(ctx, userID, ticket.ID, repo.TicketStatusInProgress); !errors.Is(err, service.ErrInvalidStatus) {
+			t.Fatalf("rollback error = %v, want ErrInvalidStatus", err)
+		}
+		if _, err := svc.UpdateStatus(ctx, userID, ticket.ID, 3); !errors.Is(err, service.ErrInvalidInput) {
+			t.Fatalf("invalid status error = %v, want ErrInvalidInput", err)
+		}
+		if _, err := svc.UpdateStatus(ctx, otherUserID, ticket.ID, repo.TicketStatusResolved); !errors.Is(err, service.ErrNotFound) {
+			t.Fatalf("foreign update error = %v, want ErrNotFound", err)
+		}
+		if _, err := svc.UpdateStatus(ctx, userID, 999999999, repo.TicketStatusInProgress); !errors.Is(err, service.ErrNotFound) {
+			t.Fatalf("missing update error = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("stale transition cannot overwrite newer state", func(t *testing.T) {
+		ticket := env.createTicket(t, userID, "status-stale")
+		tx, err := env.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `SELECT id FROM tickets WHERE id = $1 FOR UPDATE`, ticket.ID); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		result := make(chan error, 1)
+		go func() {
+			_, err := svc.UpdateStatus(ctx, userID, ticket.ID, repo.TicketStatusInProgress)
+			result <- err
+		}()
+		waitForLockedQuery(t, ctx, env, "UPDATE tickets SET status%", 1)
+		if _, err := tx.Exec(ctx, `UPDATE tickets SET status = $1, updated_at = NOW() WHERE id = $2`, repo.TicketStatusResolved, ticket.ID); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-result; !errors.Is(err, service.ErrInvalidStatus) {
+			t.Fatalf("stale transition error = %v, want ErrInvalidStatus", err)
+		}
+		stored, err := env.ticket.GetByID(ctx, userID, ticket.ID)
+		if err != nil || stored.Status != repo.TicketStatusResolved {
+			t.Fatalf("stored ticket = %+v, %v; stale request rolled back status", stored, err)
+		}
+	})
+
+	t.Run("concurrent same target is idempotent", func(t *testing.T) {
+		ticket := env.createTicket(t, userID, "status-same-target")
+		tx, err := env.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `SELECT id FROM tickets WHERE id = $1 FOR UPDATE`, ticket.ID); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		results := make(chan error, 2)
+		for i := 0; i < 2; i++ {
+			go func() {
+				updated, err := svc.UpdateStatus(ctx, userID, ticket.ID, repo.TicketStatusInProgress)
+				if err == nil && updated.Status != repo.TicketStatusInProgress {
+					err = fmt.Errorf("unexpected status %d", updated.Status)
+				}
+				results <- err
+			}()
+		}
+		waitForLockedQuery(t, ctx, env, "UPDATE tickets SET status%", 2)
+		if _, err := tx.Exec(ctx, `UPDATE tickets SET status = $1, updated_at = NOW() WHERE id = $2`, repo.TicketStatusInProgress, ticket.ID); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			if err := <-results; err != nil {
+				t.Fatalf("concurrent same-target update error = %v", err)
+			}
+		}
+		stored, err := env.ticket.GetByID(ctx, userID, ticket.ID)
+		if err != nil || stored.Status != repo.TicketStatusInProgress {
+			t.Fatalf("stored ticket = %+v, %v; want IN_PROGRESS", stored, err)
+		}
+	})
+
+	t.Run("diagnosis submission does not overwrite concurrent resolution", func(t *testing.T) {
+		ticket := env.createTicket(t, userID, "status-submit")
+		tx, err := env.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `SELECT id FROM tickets WHERE id = $1 FOR UPDATE`, ticket.ID); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		submitResult := make(chan error, 1)
+		idemKey := "status-submit-" + suffix
+		go func() {
+			_, err := env.jobs.SubmitDiagnosis(ctx, userID, ticket.ID, idemKey, []byte(`{}`))
+			submitResult <- err
+		}()
+		waitForLockedQuery(t, ctx, env, "SELECT%FROM tickets%FOR UPDATE", 1)
+		if _, err := tx.Exec(ctx, `UPDATE tickets SET status = $1, updated_at = NOW() WHERE id = $2`, repo.TicketStatusResolved, ticket.ID); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-submitResult; !errors.Is(err, service.ErrInvalidStatus) {
+			t.Fatalf("submit on concurrently resolved ticket error = %v, want ErrInvalidStatus", err)
+		}
+		stored, err := env.ticket.GetByID(ctx, userID, ticket.ID)
+		if err != nil || stored.Status != repo.TicketStatusResolved {
+			t.Fatalf("stored ticket = %+v, %v; want RESOLVED", stored, err)
+		}
+		var jobs int
+		if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM diagnosis_jobs WHERE user_id = $1 AND idempotency_key = $2`, userID, idemKey).Scan(&jobs); err != nil {
+			t.Fatal(err)
+		}
+		if jobs != 0 {
+			t.Fatalf("jobs created for resolved ticket = %d, want 0", jobs)
+		}
+	})
+
+	t.Run("diagnosis submission and manual in-progress transition converge", func(t *testing.T) {
+		ticket := env.createTicket(t, userID, "status-submit-manual")
+		tx, err := env.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `SELECT id FROM tickets WHERE id = $1 FOR UPDATE`, ticket.ID); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		submitErr := make(chan error, 1)
+		manualErr := make(chan error, 1)
+		idemKey := "status-submit-manual-" + suffix
+		go func() {
+			_, err := env.jobs.SubmitDiagnosis(ctx, userID, ticket.ID, idemKey, []byte(`{}`))
+			submitErr <- err
+		}()
+		go func() {
+			_, err := svc.UpdateStatus(ctx, userID, ticket.ID, repo.TicketStatusInProgress)
+			manualErr <- err
+		}()
+		waitForLockedQuery(t, ctx, env, "%tickets%", 2)
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-submitErr; err != nil {
+			t.Fatalf("submit diagnosis error = %v", err)
+		}
+		if err := <-manualErr; err != nil {
+			t.Fatalf("manual transition error = %v", err)
+		}
+		stored, err := env.ticket.GetByID(ctx, userID, ticket.ID)
+		if err != nil || stored.Status != repo.TicketStatusInProgress {
+			t.Fatalf("stored ticket = %+v, %v; want IN_PROGRESS", stored, err)
+		}
+		var jobs int
+		if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM diagnosis_jobs WHERE user_id = $1 AND idempotency_key = $2`, userID, idemKey).Scan(&jobs); err != nil {
+			t.Fatal(err)
+		}
+		if jobs != 1 {
+			t.Fatalf("jobs after concurrent submit/manual = %d, want 1", jobs)
+		}
+	})
 }
 
 func TestAcceptance_MQDuplicateAndStaleDelivery(t *testing.T) {
@@ -876,7 +1095,7 @@ func TestAcceptance_LLMTimeoutAutoRetry(t *testing.T) {
 		},
 		func(context.Context, agent.ChatRequest) (agent.ChatResponse, error) {
 			llmCalls.Add(1)
-			return agent.ChatResponse{Content: `{"summary":"recovered","suspected_root_cause":"fixture","evidence":[{"step_no":1,"detail":"ticket snapshot"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
+			return agent.ChatResponse{Content: `{"report_version":"v0.2","summary":"recovered","suspected_root_cause":"fixture","diagnosis_status":"SUSPECTED","cause_code":"unknown","evidence":[{"step_no":1,"fact_id":"s1_f1"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 

@@ -97,11 +97,13 @@ func (r *TicketRepo) List(ctx context.Context, userID int64, status *int16, limi
 	return tickets, nil
 }
 
-// UpdateStatus changes a ticket owned by userID and returns pgx.ErrNoRows when no row matches,
-// including when the ticket is missing or belongs to another user.
-func (r *TicketRepo) UpdateStatus(ctx context.Context, userID, ticketID int64, status int16) (Ticket, error) {
-	query := `UPDATE tickets SET status = $1, updated_at = NOW() WHERE user_id = $2 AND id = $3 RETURNING ` + ticketColumns
-	row := r.pool.QueryRow(ctx, query, status, userID, ticketID)
+// UpdateStatus changes a ticket owned by userID only when its current status equals expectedStatus.
+// The status predicate makes the transition an atomic compare-and-swap: a stale caller cannot
+// overwrite a newer state. It returns pgx.ErrNoRows when the ticket is missing, belongs to another
+// user, or no longer has expectedStatus.
+func (r *TicketRepo) UpdateStatus(ctx context.Context, userID, ticketID int64, expectedStatus, nextStatus int16) (Ticket, error) {
+	query := `UPDATE tickets SET status = $1, updated_at = NOW() WHERE user_id = $2 AND id = $3 AND status = $4 RETURNING ` + ticketColumns
+	row := r.pool.QueryRow(ctx, query, nextStatus, userID, ticketID, expectedStatus)
 	return scanTicket(row)
 }
 
@@ -123,9 +125,10 @@ func (r *TicketRepo) GetByIDForUpdate(
 
 // UpdateStatusTx changes a ticket inside the caller's transaction; diagnosis submission uses it
 // so the OPEN -> IN_PROGRESS transition commits or rolls back with the job and outbox event.
-func (r *TicketRepo) UpdateStatusTx(ctx context.Context, tx pgx.Tx, userID, ticketID int64, status int16) error {
-	query := `UPDATE tickets SET status = $1, updated_at = NOW() WHERE user_id = $2 AND id = $3`
-	tag, err := tx.Exec(ctx, query, status, userID, ticketID)
+// The expectedStatus predicate keeps the write safe even if a future caller forgets the row lock.
+func (r *TicketRepo) UpdateStatusTx(ctx context.Context, tx pgx.Tx, userID, ticketID int64, expectedStatus, nextStatus int16) error {
+	query := `UPDATE tickets SET status = $1, updated_at = NOW() WHERE user_id = $2 AND id = $3 AND status = $4`
+	tag, err := tx.Exec(ctx, query, nextStatus, userID, ticketID, expectedStatus)
 	if err != nil {
 		return err
 	}

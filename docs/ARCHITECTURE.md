@@ -98,7 +98,7 @@ stateDiagram-v2
 
 | 路径 | 入口 | 工具 / 观测数据 | 能力与边界 |
 |---|---|---|---|
-| 默认 Worker | `cmd/worker` | 核心 3 工具：`get_ticket`、`query_service_metrics`、`get_runbook`；指标/手册来自内置 fixture；LLM 支持默认 `mock` 与已实现的 `openai` 客户端 | 使用真实 PostgreSQL、RabbitMQ 与异步任务链路；默认 DemoMock 仍走历史五字段报告；未装配完整 6 工具场景调查与 `search_knowledge` |
+| 默认 Worker | `cmd/worker` | 核心 3 工具：`get_ticket`、`query_service_metrics`、`get_runbook`；指标/手册来自内置 fixture；LLM 支持默认 `mock` 与已实现的 `openai` 客户端 | 使用真实 PostgreSQL、RabbitMQ 与异步任务链路；默认 DemoMock 生成合法 v0.2 报告，按相关工具事实引用证据，关键观测不足时返回 `INCONCLUSIVE`；未装配完整 6 工具场景调查与 `search_knowledge` |
 | Scenario / Eval | `cmd/eval`、`internal/agent` scenario 测试入口 | `NewScenarioRegistry` 注册 6 个只读工具；观测来自合成 `Scenario`；固定参考时间与 2 跳 `TaskScope` 授权 | 支持 fixed 固定六步基线与动态 Agent；默认 `mock` 仅验证评测程序流程，不代表真实模型质量；真实模型需显式配置 `LLM_*` 与费用风险 |
 | 知识库 / `search_knowledge` | `cmd/ingest`、`internal/repo/knowledge.go`、`internal/agent/knowledge_tool.go` | 版本化 Markdown 文档与章节分块、`pg_trgm` 检索、授权过滤与 `knowledge_chunk` 辅助事实 | 独立 PostgreSQL 集成验收覆盖入库/版本/授权检索/工具；默认 Worker 缺少可信用户知识 `access_scope` 来源，保持 fail-closed 不装配；不从工单服务名或模型参数推导 scope |
 | Bench | `cmd/bench` | 生产 `OutboxPublisher` / `JobConsumer` 核心实现 + 固定 `200ms` 模拟执行器；真实 PostgreSQL 隔离 schema 与 RabbitMQ 独立队列 | 单个 Go 进程内创建 1/2/4 组逻辑 Worker 协程并共享连接池；不调用 Agent Loop/外部 LLM；不代表多主机、多 OS 进程或真实模型吞吐 |
@@ -123,7 +123,7 @@ stateDiagram-v2
    读操作和普通工单 CRUD 成本低，Redis 挂了回源 PG / 切单机有界 `MemoryLimiter(10_000)` 以**保可用**；`POST /diagnose` 会触发高成本大模型调用，Redis 挂了失去全局配额保护，必须 **fail-closed 返回 `503` 保成本**。且查报告永远先经 PG `GetStatusByID` 验归属，绝不让缓存绕过越权防护。
 6. **Agent 报告校验与人工确认的能力边界是什么？**
    需要区分四件独立的事：
-   - **结构与事实校验（`parseDiagnosisReport` + `FactIndex` + `observationGapTracker`）**：校验 JSON 合法性、拒绝未知字段与尾部垃圾、校验字段类型与必填项、`evidence[].step_no` 必须指向成功执行的步骤且 `fact_id` 经 `(job_id, attempt_no, step_no, fact_id)` 四元组回填原值，禁止编造/跨步/失败步骤证据；v0.2 协议还校验 `diagnosis_status`（`SUPPORTED`/`SUSPECTED`/`INCONCLUSIVE`/`NO_ANOMALY`）与观测证据的匹配关系，并落实第 9、10 条的观测缺口与事实引用严格规则；但**无法替代人工复核业务处置决策**。
+   - **结构与事实校验（`parseDiagnosisReport` + `FactIndex` + `observationGapTracker`）**：校验 JSON 合法性、拒绝未知字段与尾部垃圾、校验字段类型与必填项、`evidence[].step_no` 必须指向成功执行的步骤且 `fact_id` 经 `(job_id, attempt_no, step_no, fact_id)` 四元组回填原值，禁止编造/跨步/失败步骤证据；新报告统一为 v0.2，校验 `report_version`（必须为 `v0.2`）、`diagnosis_status`（`SUPPORTED`/`SUSPECTED`/`INCONCLUSIVE`/`NO_ANOMALY`）与观测证据的匹配关系，并落实第 9、10 条的观测缺口与事实引用严格规则；但**无法替代人工复核业务处置决策**。
    - **`needs_human_confirmation` 字段**：解码层使用 `*bool` 强制要求模型显式返回布尔值（缺省或 `null` 均拒收），显式保留 `true`/`false`。
    - **工单业务分离**：诊断任务 `SUCCEEDED` 不会自动关闭工单，最终仍需用户人工核实后通过 `PATCH /api/v1/tickets/:id` 置为 `RESOLVED`。
    - **重试预算上限**：`MaxLLMCalls=10` / `MaxToolCalls=10` 是**单次 attempt** 的计数预算（满工具预算时以 `Tools: nil` 收敛一次）；若触发可重试错误最多执行 3 次 attempt，实际还受单轮 `45s` 执行超时与错误路径约束。
@@ -146,8 +146,15 @@ stateDiagram-v2
 10. **v0.2 事实引用严格校验如何工作（BUG-04）？**
    - `FactIndex` 在 `job/attempt/step/fact` 四元组之外维护成功步骤事实状态：`FactStepNotRegistered`、`FactStepNoFacts`、`FactStepHasFacts`；失败步骤、作用域错误、非法或重复 Fact ID 不登记，已成功步骤不可被后续登记覆盖。Fact ID 规范形式为 `s<stepNo>_f<positiveOrdinal>`，同一批先完整校验再统一写入。
    - v0.2 报告引用已登记有 Facts 的步骤必须使用有效 `fact_id`；只有 `FactStepNoFacts` 的成功步骤允许 `step_no + 非空 detail` 兼容；索引为空、作用域不匹配、未登记或异常状态必须拒绝，不降级为自由文本。
-   - 每条 evidence 独立校验，任意非法证据导致整份报告拒绝；程序从索引回填原始 `Fact` 并生成 `detail`，模型提供的 `detail` 不生效；模型提交 `fact` 对象继续拒绝；旧五字段报告保持既有兼容规则。
+   - 每条 evidence 独立校验，任意非法证据导致整份报告拒绝；程序从索引回填原始 `Fact` 并生成 `detail`，模型提供的 `detail` 不生效；模型提交 `fact` 对象继续拒绝；新生成报告必须显式包含全部 v0.2 协议字段，旧五字段降级路径已删除，仅历史已存储报告保持原样读取且不补造字段。
    - **能力边界**：可验证程序登记的事实引用与证据一致性，不能证明模型对事实的解释一定正确，不能直接证明真实根因与事实之间存在因果关系，也不能宣称完全消除模型幻觉。
+
+11. **工单状态并发更新如何避免回退？**
+   - 手动 `PATCH` 使用 `UPDATE tickets ... WHERE user_id=$ AND id=$ AND status=<old>` 的条件更新（CAS），不新增 `version` 列或全局锁。
+   - 条件未命中时在当前用户范围内重读：已到目标状态按同状态幂等重放返回，被推进到更高状态返回 409，不存在/非本人保持 404；提交诊断事务在 `GetByIDForUpdate` 行锁下同样用带旧状态条件的 `UpdateStatusTx`，避免 OPEN → IN_PROGRESS 覆盖并发人工推进。
+
+12. **API 如何优雅停机？**
+   - `cmd/api` 使用标准库 `http.Server` 托管 Gin，固定 `ReadHeaderTimeout/ReadTimeout/WriteTimeout/IdleTimeout`；同步 `net.Listen` 使端口占用立即报错，`SIGINT/SIGTERM` 触发 `Shutdown`（独立 10s 宽限期）；正常 `Shutdown` 完成保证在途请求结束后释放连接池与 Redis。超时后 `Close` 只强制关闭连接并让 `Serve` 返回，不等待也不保证所有 Handler goroutine 已结束；`http.ErrServerClosed` 按正常关闭处理。
 
 ---
 
@@ -158,6 +165,8 @@ stateDiagram-v2
 | API Key 哈希鉴权 | `internal/middleware/auth.go` | `go test -v ./internal/middleware -run TestAuth` |
 | 限流与分级降级 | `internal/middleware/ratelimit.go`, `internal/cache/redis.go` | `go test -v ./internal/middleware ./internal/cache` |
 | 幂等 + Outbox 事务与多实例并发 | `internal/service/job.go`, `internal/repo/job.go`, `internal/repo/outbox.go` | `TestAcceptance_IdempotencyAndConflict`, `TestAcceptance_OutboxPublishLeaseAndTokenFence` |
+| 工单状态 CAS 与并发提交 | `internal/service/ticket.go`, `internal/repo/ticket.go`, `internal/service/job.go` | `TestAcceptance_TicketStatusCASAndTransitions` |
+| API HTTP 生命周期与优雅停机 | `cmd/api/main.go` | `go test -v ./cmd/api` |
 | MQ Confirm / Outbox 故障恢复 | `internal/mq/rabbitmq.go`, `internal/service/outbox_publisher.go` | `TestAcceptance_MQAndRedisFaultTolerance`, `TestAcceptance_OutboxCrashRecoveryAndDuplicateDelivery` |
 | 原子抢占 / 优雅停机 / 缓存回写 | `internal/service/job_consumer.go`, `internal/repo/job.go` | `TestAcceptance_MultiConsumerSingleClaimPerAttempt`, `TestAcceptance_JobConsumerGracefulShutdown*` |
 | 租约恢复与防僵尸写入 | `internal/service/lease_reaper.go`, `internal/repo/job_step.go`, `internal/repo/job_llm_call.go` | `TestAcceptance_WorkerCrashLeaseRecovery`, `TestAcceptance_MultiReaperSingleRecoveryAndStaleTokenFence` |

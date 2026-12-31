@@ -8,7 +8,7 @@ import (
 // This regression test prevents Agent and Fixed Workflow from silently drifting
 // to different output-token budgets; it observes the actual ChatRequest sent.
 func TestDefaultOutputTokenBudgetSharedByLoopAndFixedWorkflow(t *testing.T) {
-	const finalReport = `{"summary":"summary","suspected_root_cause":"cause","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`
+	const finalReport = `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`
 	var loopMaxTokens, fixedMaxTokens int
 
 	loopLLM := NewScriptedMockLLMClient([]MockStep{
@@ -44,7 +44,7 @@ func TestDefaultOutputTokenBudgetSharedByLoopAndFixedWorkflow(t *testing.T) {
 // This regression test guards explicit positive token budgets from being
 // swallowed by the shared-default fallback.
 func TestExplicitOutputTokenBudgetOverridesDefault(t *testing.T) {
-	const finalReport = `{"summary":"summary","suspected_root_cause":"cause","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`
+	const finalReport = `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`
 	var got int
 	llm := NewScriptedMockLLMClient([]MockStep{
 		func(_ context.Context, req ChatRequest) (ChatResponse, error) {

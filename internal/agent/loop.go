@@ -127,9 +127,9 @@ type DiagnosisReport struct {
 	Evidence               []Evidence `json:"evidence"`
 	RecommendedActions     []string   `json:"recommended_actions"`
 	NeedsHumanConfirmation bool       `json:"needs_human_confirmation"`
-	ReportVersion          string     `json:"report_version,omitempty"`
-	DiagnosisStatus        string     `json:"diagnosis_status,omitempty"`
-	CauseCode              string     `json:"cause_code,omitempty"`
+	ReportVersion          string     `json:"report_version"`
+	DiagnosisStatus        string     `json:"diagnosis_status"`
+	CauseCode              string     `json:"cause_code"`
 }
 
 // Evidence cites a successful tool step; Fact is populated only by resolving a model citation.
@@ -538,34 +538,29 @@ func parseDiagnosisReport(
 		}
 	}
 
-	v2Protocol := len(raw.ReportVersion) > 0 || len(raw.DiagnosisStatus) > 0 || len(raw.CauseCode) > 0
-	reportVersion, diagnosisStatus, causeCode := "", "", ""
-	if v2Protocol {
-		reportVersion = ReportVersionV2
-		if len(raw.ReportVersion) > 0 {
-			decoded, err := decodeReportProtocolString(raw.ReportVersion, "report_version")
-			if err != nil {
-				return DiagnosisReport{}, err
-			}
-			if decoded != "" && decoded != ReportVersionV2 {
-				return DiagnosisReport{}, fmt.Errorf("%w: unsupported report_version", ErrInvalidDiagnosisReport)
-			}
-		}
-		var err error
-		diagnosisStatus, err = decodeReportProtocolString(raw.DiagnosisStatus, "diagnosis_status")
-		if err != nil {
-			return DiagnosisReport{}, err
-		}
-		causeCode, err = decodeReportProtocolString(raw.CauseCode, "cause_code")
-		if err != nil {
-			return DiagnosisReport{}, err
-		}
-		if !isDiagnosisStatus(diagnosisStatus) {
-			return DiagnosisReport{}, fmt.Errorf("%w: invalid diagnosis_status", ErrInvalidDiagnosisReport)
-		}
-		if !causeCodePattern.MatchString(causeCode) {
-			return DiagnosisReport{}, fmt.Errorf("%w: invalid cause_code", ErrInvalidDiagnosisReport)
-		}
+	// New reports are always v0.2: every protocol field must be explicitly present and valid.
+	// There is deliberately no fallback to the historical five-field shape, because probing
+	// field presence would let a model opt out of strict evidence validation by omission.
+	reportVersion, err := decodeReportProtocolString(raw.ReportVersion, "report_version")
+	if err != nil {
+		return DiagnosisReport{}, err
+	}
+	if reportVersion != ReportVersionV2 {
+		return DiagnosisReport{}, fmt.Errorf("%w: unsupported report_version", ErrInvalidDiagnosisReport)
+	}
+	diagnosisStatus, err := decodeReportProtocolString(raw.DiagnosisStatus, "diagnosis_status")
+	if err != nil {
+		return DiagnosisReport{}, err
+	}
+	if !isDiagnosisStatus(diagnosisStatus) {
+		return DiagnosisReport{}, fmt.Errorf("%w: invalid diagnosis_status", ErrInvalidDiagnosisReport)
+	}
+	causeCode, err := decodeReportProtocolString(raw.CauseCode, "cause_code")
+	if err != nil {
+		return DiagnosisReport{}, err
+	}
+	if !causeCodePattern.MatchString(causeCode) {
+		return DiagnosisReport{}, fmt.Errorf("%w: invalid cause_code", ErrInvalidDiagnosisReport)
 	}
 
 	evidence := make([]Evidence, len(raw.Evidence))
@@ -573,24 +568,22 @@ func parseDiagnosisReport(
 	citationPositions := make([]int, 0, len(raw.Evidence))
 	for idx, candidate := range raw.Evidence {
 		if candidate.FactID == "" {
-			// Legacy/mock reports without facts retain A1's successful-step + detail rule.
+			// Only a registered successful step with no citable facts may use detail-only
+			// evidence; it stays step-level evidence and never satisfies current-observation rules.
 			if !validReportStepNo(candidate.StepNo) || !succeededSteps[candidate.StepNo] || strings.TrimSpace(candidate.Detail) == "" {
 				return DiagnosisReport{}, fmt.Errorf("%w: invalid evidence", ErrInvalidDiagnosisReport)
 			}
-			if v2Protocol {
-				state, err := factIndex.StepFactState(jobID, attemptNo, candidate.StepNo)
-				if err != nil {
-					return DiagnosisReport{}, err
-				}
-				switch state {
-				case FactStepNoFacts:
-					// Only a registered successful step with no citable facts may use detail compatibility.
-				case FactStepHasFacts:
-					return DiagnosisReport{}, fmt.Errorf("%w: evidence for step with facts requires fact_id", ErrInvalidDiagnosisReport)
-				default:
-					// Never downgrade an unknown index state into a factless compatibility path.
-					return DiagnosisReport{}, fmt.Errorf("%w: fact index state unavailable", ErrInvalidDiagnosisReport)
-				}
+			state, err := factIndex.StepFactState(jobID, attemptNo, candidate.StepNo)
+			if err != nil {
+				return DiagnosisReport{}, err
+			}
+			switch state {
+			case FactStepNoFacts:
+			case FactStepHasFacts:
+				return DiagnosisReport{}, fmt.Errorf("%w: evidence for step with facts requires fact_id", ErrInvalidDiagnosisReport)
+			default:
+				// Never downgrade an unknown index state into a factless path.
+				return DiagnosisReport{}, fmt.Errorf("%w: fact index state unavailable", ErrInvalidDiagnosisReport)
 			}
 			evidence[idx] = Evidence{StepNo: candidate.StepNo, Detail: candidate.Detail}
 			continue
@@ -617,36 +610,34 @@ func parseDiagnosisReport(
 		}
 	}
 
-	if v2Protocol {
-		hasCurrentObservation := false
-		for _, item := range evidence {
-			if item.Fact != nil && isCurrentObservationFact(item.Fact.Kind) {
-				hasCurrentObservation = true
-				break
-			}
+	hasCurrentObservation := false
+	for _, item := range evidence {
+		if item.Fact != nil && isCurrentObservationFact(item.Fact.Kind) {
+			hasCurrentObservation = true
+			break
 		}
-		switch diagnosisStatus {
-		case DiagnosisStatusSupported:
-			if !hasCurrentObservation {
-				return DiagnosisReport{}, fmt.Errorf("%w: %s requires current observation evidence", ErrInvalidDiagnosisReport, diagnosisStatus)
-			}
-		case DiagnosisStatusNoAnomaly:
-			if !hasCurrentObservation {
-				return DiagnosisReport{}, fmt.Errorf("%w: %s requires current observation evidence", ErrInvalidDiagnosisReport, diagnosisStatus)
-			}
-			// Other successful observations cannot hide a current-attempt query
-			// that failed and was never recovered; report rejection keeps the
-			// model from turning incomplete coverage into a healthy conclusion.
-			if observationGaps.hasUnresolved() {
-				return DiagnosisReport{}, fmt.Errorf("%w: %s cannot ignore unresolved observation failures", ErrInvalidDiagnosisReport, diagnosisStatus)
-			}
-		case DiagnosisStatusSuspected:
-			if len(evidence) == 0 {
-				return DiagnosisReport{}, fmt.Errorf("%w: SUSPECTED requires evidence", ErrInvalidDiagnosisReport)
-			}
-		case DiagnosisStatusInconclusive:
-			// Missing or conflicting observations are valid reasons to stop without evidence.
+	}
+	switch diagnosisStatus {
+	case DiagnosisStatusSupported:
+		if !hasCurrentObservation {
+			return DiagnosisReport{}, fmt.Errorf("%w: %s requires current observation evidence", ErrInvalidDiagnosisReport, diagnosisStatus)
 		}
+	case DiagnosisStatusNoAnomaly:
+		if !hasCurrentObservation {
+			return DiagnosisReport{}, fmt.Errorf("%w: %s requires current observation evidence", ErrInvalidDiagnosisReport, diagnosisStatus)
+		}
+		// Other successful observations cannot hide a current-attempt query
+		// that failed and was never recovered; report rejection keeps the
+		// model from turning incomplete coverage into a healthy conclusion.
+		if observationGaps.hasUnresolved() {
+			return DiagnosisReport{}, fmt.Errorf("%w: %s cannot ignore unresolved observation failures", ErrInvalidDiagnosisReport, diagnosisStatus)
+		}
+	case DiagnosisStatusSuspected:
+		if len(evidence) == 0 {
+			return DiagnosisReport{}, fmt.Errorf("%w: SUSPECTED requires evidence", ErrInvalidDiagnosisReport)
+		}
+	case DiagnosisStatusInconclusive:
+		// Missing or conflicting observations are valid reasons to stop without evidence.
 	}
 
 	return DiagnosisReport{

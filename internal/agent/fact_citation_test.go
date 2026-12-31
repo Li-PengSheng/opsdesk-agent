@@ -467,53 +467,12 @@ func TestParseReportRejectsOutOfRangeStepNumbers(t *testing.T) {
 	}
 }
 
-// Legacy five-field reports must keep their successful-step plus detail
-// compatibility even when the cited step currently has extractable facts.
-func TestLegacyFiveFieldReportDetailStillAllowedWithFacts(t *testing.T) {
+// New reports no longer accept the historical five-field shape: omitting all
+// protocol fields must fail closed instead of falling back to looser validation.
+func TestLegacyFiveFieldReportRejected(t *testing.T) {
 	const report = `{"summary":"legacy","suspected_root_cause":"unknown","evidence":[{"step_no":1,"detail":"legacy free text=99%"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`
-	result, err := factSingleStepLoop(t, report, "query_service_metrics", `{"service_name":"postgres","window":"15m"}`, factCitationMetricResult, nil)
-	if err != nil {
-		t.Fatalf("RunForJob() error = %v, want legacy detail compatibility", err)
-	}
-	var diagnosis DiagnosisReport
-	if err := json.Unmarshal(result, &diagnosis); err != nil {
-		t.Fatal(err)
-	}
-	if diagnosis.ReportVersion != "" || diagnosis.DiagnosisStatus != "" || diagnosis.CauseCode != "" {
-		t.Errorf("legacy report gained v0.2 fields: %+v", diagnosis)
-	}
-	if len(diagnosis.Evidence) != 1 || diagnosis.Evidence[0].Detail != "legacy free text=99%" || diagnosis.Evidence[0].Fact != nil {
-		t.Errorf("legacy evidence = %+v", diagnosis.Evidence)
-	}
-}
-
-// The default DemoMock still runs through the full Loop and emits the legacy
-// five-field report with detail-only evidence.
-func TestDemoMockLoopStillProducesLegacyReport(t *testing.T) {
-	registry := NewRegistry(
-		gapStaticTool("get_ticket", json.RawMessage(`{"service_name":"gateway-api","title":"504","description":"orders unavailable"}`), nil),
-		gapStaticTool("query_service_metrics", json.RawMessage(`{"source":"fixture","service_name":"gateway-api","window":"15m","metrics":{"error_rate_5xx":0.2}}`), nil),
-		gapStaticTool("get_runbook", json.RawMessage(`{"service_name":"gateway-api","runbook":"check upstream latency"}`), nil),
-	)
-	loop, err := NewLoop(NewDemoMockLLMClient(42), registry, func(context.Context, StepRecord) error { return nil }, 256)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := loop.RunForJob(context.Background(), 1, 42, 1)
-	if err != nil {
-		t.Fatalf("RunForJob() error = %v, want DemoMock success", err)
-	}
-	var diagnosis DiagnosisReport
-	if err := json.Unmarshal(result, &diagnosis); err != nil {
-		t.Fatal(err)
-	}
-	if diagnosis.ReportVersion != "" || len(diagnosis.Evidence) != 3 {
-		t.Errorf("DemoMock report = %+v", diagnosis)
-	}
-	for _, evidence := range diagnosis.Evidence {
-		if evidence.Fact != nil || evidence.Detail == "" {
-			t.Errorf("DemoMock evidence = %+v, want detail-only legacy evidence", evidence)
-		}
+	if _, err := factSingleStepLoop(t, report, "query_service_metrics", `{"service_name":"postgres","window":"15m"}`, factCitationMetricResult, nil); !errors.Is(err, ErrInvalidDiagnosisReport) {
+		t.Fatalf("RunForJob() error = %v, want ErrInvalidDiagnosisReport", err)
 	}
 }
 

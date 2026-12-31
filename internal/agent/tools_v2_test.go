@@ -586,7 +586,7 @@ func TestQueryServiceLogsUnavailableMapsToSafeLoopMessage(t *testing.T) {
 			if last.Role != "tool" || last.Content != `{"error":"tool data unavailable"}` {
 				t.Errorf("tool reply = %+v, want unavailable error JSON", last)
 			}
-			return ChatResponse{Content: `{"summary":"uncertain","suspected_root_cause":"insufficient observations","evidence":[],"recommended_actions":["restore log access"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"uncertain","suspected_root_cause":"insufficient observations","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["restore log access"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 	var records []StepRecord

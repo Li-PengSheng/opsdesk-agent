@@ -285,9 +285,15 @@ func (s *JobService) SubmitDiagnosis(ctx context.Context, userID, ticketID int64
 		}
 
 		if ticket.Status == repo.TicketStatusOpen {
-			if err := s.tickets.UpdateStatusTx(
-				ctx, tx, userID, ticketID, repo.TicketStatusInProgress,
-			); err != nil {
+			err := s.tickets.UpdateStatusTx(
+				ctx, tx, userID, ticketID, repo.TicketStatusOpen, repo.TicketStatusInProgress,
+			)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// The locked snapshot said OPEN, so a miss means an unexpected concurrent change;
+				// fail as a status conflict instead of a 500 or overwriting the newer state.
+				return ErrInvalidStatus
+			}
+			if err != nil {
 				return err
 			}
 		}

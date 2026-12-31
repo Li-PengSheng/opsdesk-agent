@@ -108,9 +108,20 @@ func (s *TicketService) UpdateStatus(ctx context.Context, userID, ticketID int64
 		return repo.Ticket{}, ErrInvalidStatus
 	}
 
-	ticket, err := s.repo.UpdateStatus(ctx, userID, ticketID, nextStatus)
+	// Compare-and-swap on the status we validated above: under concurrency the update may affect
+	// zero rows, so re-read within the same user scope to classify the outcome without leaking
+	// another user's ticket or ever overwriting a newer state.
+	ticket, err := s.repo.UpdateStatus(ctx, userID, ticketID, current.Status, nextStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return repo.Ticket{}, ErrNotFound
+		latest, getErr := s.GetByID(ctx, userID, ticketID)
+		if getErr != nil {
+			return repo.Ticket{}, getErr
+		}
+		if latest.Status == nextStatus {
+			// Another request already applied the same transition; preserve idempotent replay.
+			return latest, nil
+		}
+		return repo.Ticket{}, ErrInvalidStatus
 	}
 	if err != nil {
 		return repo.Ticket{}, err

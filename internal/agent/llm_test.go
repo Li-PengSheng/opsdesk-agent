@@ -75,7 +75,7 @@ func TestDemoMockLLMClientToolFlow(t *testing.T) {
 
 	history := []Message{
 		{Role: "assistant", ToolCalls: first.ToolCalls},
-		{Role: "tool", ToolCallID: first.ToolCalls[0].ID, Content: `{"service_name":"gateway-api"}`},
+		{Role: "tool", ToolCallID: first.ToolCalls[0].ID, Content: `{"service_name":"gateway-api","title":"504","description":"orders unavailable","facts":[{"fact_id":"s1_f1","kind":"ticket","name":"service_name","value":"gateway-api","source":"ticket_snapshot"}]}`},
 	}
 	second, err := client.Chat(ctx, ChatRequest{Messages: history})
 	if err != nil {
@@ -90,8 +90,8 @@ func TestDemoMockLLMClientToolFlow(t *testing.T) {
 
 	history = append(history,
 		Message{Role: "assistant", ToolCalls: second.ToolCalls},
-		Message{Role: "tool", ToolCallID: second.ToolCalls[0].ID, Content: `{"source":"fixture"}`},
-		Message{Role: "tool", ToolCallID: second.ToolCalls[1].ID, Content: `{"runbook":"fixture runbook"}`},
+		Message{Role: "tool", ToolCallID: second.ToolCalls[0].ID, Content: `{"source":"fixture","service_name":"gateway-api","window":"15m","metrics":{"error_rate_5xx":0.2},"facts":[{"fact_id":"s2_f1","kind":"metric","name":"error_rate_5xx","value":0.2,"unit":"ratio","service":"gateway-api","source":"fixture"}]}`},
+		Message{Role: "tool", ToolCallID: second.ToolCalls[1].ID, Content: `{"service_name":"gateway-api","runbook":"fixture runbook","facts":[{"fact_id":"s3_f1","kind":"runbook","name":"runbook","value":"fixture runbook","service":"gateway-api","source":"fixture"}]}`},
 	)
 	third, err := client.Chat(ctx, ChatRequest{Messages: history})
 	if err != nil {
@@ -102,16 +102,14 @@ func TestDemoMockLLMClientToolFlow(t *testing.T) {
 	if err := json.Unmarshal([]byte(third.Content), &diagnosis); err != nil {
 		t.Fatalf("unmarshal final diagnosis: %v", err)
 	}
+	if diagnosis.ReportVersion != ReportVersionV2 || diagnosis.DiagnosisStatus != DiagnosisStatusSuspected || diagnosis.CauseCode != "unknown" {
+		t.Fatalf("final diagnosis protocol fields = %+v", diagnosis)
+	}
 	if diagnosis.Summary == "" || diagnosis.SuspectedRootCause == "" {
 		t.Fatalf("final diagnosis is missing summary or root cause: %+v", diagnosis)
 	}
-	if len(diagnosis.Evidence) != 3 {
-		t.Fatalf("evidence count = %d, want 3", len(diagnosis.Evidence))
-	}
-	for i, evidence := range diagnosis.Evidence {
-		if evidence.StepNo != i+1 {
-			t.Errorf("evidence step_no at index %d = %d, want %d", i, evidence.StepNo, i+1)
-		}
+	if len(diagnosis.Evidence) != 1 || diagnosis.Evidence[0].StepNo != 2 || diagnosis.Evidence[0].FactID != "s2_f1" {
+		t.Fatalf("evidence = %+v, want the relevant error-rate metric from step 2", diagnosis.Evidence)
 	}
 }
 

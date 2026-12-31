@@ -14,7 +14,7 @@
 
 | 路径 | 入口 | 工具 / 数据来源 | 关键依赖 | 说明 |
 |---|---|---|---|---|
-| 默认 Worker | `cmd/worker` | 核心 3 工具（`get_ticket`、`query_service_metrics`、`get_runbook`）；指标与手册为内置 fixture；LLM 支持默认 `mock` 与已实现的 `openai` 客户端 | 真实 PostgreSQL、RabbitMQ；API/Redis 构成完整服务链路 | 使用真实异步任务链路；默认 DemoMock 仍走历史五字段报告；未装配完整 6 工具场景调查或 `search_knowledge` |
+| 默认 Worker | `cmd/worker` | 核心 3 工具（`get_ticket`、`query_service_metrics`、`get_runbook`）；指标与手册为内置 fixture；LLM 支持默认 `mock` 与已实现的 `openai` 客户端 | 真实 PostgreSQL、RabbitMQ；API/Redis 构成完整服务链路 | 使用真实异步任务链路；默认 DemoMock 生成合法 v0.2 报告并引用真实工具 `fact_id`；未装配完整 6 工具场景调查或 `search_knowledge` |
 | Scenario / Eval | `cmd/eval`、`internal/agent` 的 scenario 测试入口 | 通过 `NewScenarioRegistry` 注册 6 个只读工具；观测来自合成 `Scenario`；真实模型可选用 `-llm=openai`，默认 `mock` 只返回固定通用报告 | 评测本身不要求 PostgreSQL/RabbitMQ；真实模型需配置 `LLM_*` | 运行 fixed baseline 与动态 Agent；多服务拓扑受 `TaskScope` 授权约束；`mock` 只验证跑分链路，不代表模型质量 |
 | 知识库 / `search_knowledge` | `cmd/ingest`、`internal/repo/knowledge.go`、`internal/agent/knowledge_tool.go` 及 PostgreSQL 集成测试 | 版本化 Markdown 文档与章节分块；`pg_trgm` 检索与授权过滤；`knowledge_chunk` 辅助事实 | PostgreSQL（集成验收需要 `pg_trgm`） | 独立入库/检索/工具验收已完成；默认 Worker 缺少可信用户知识 scope 来源，保持 fail-closed 不装配 |
 | Bench | `cmd/bench` | 生产 `OutboxPublisher` / `JobConsumer` 核心实现 + 固定 `200ms` 模拟执行器 | 真实 PostgreSQL 隔离 schema 与 RabbitMQ 独立队列 | 单个 Go 进程内创建多组逻辑 Worker 协程并共享连接池；不调用 Agent Loop/真实 LLM，不代表多主机或多 OS 进程生产部署 |
@@ -32,7 +32,7 @@
 - **Go 原生 Agent Runtime 与只读工具（v0.2）**：
   - **工具集合与装配边界**：实现核心 3 工具（`get_ticket`、`query_service_metrics`、`get_runbook`）+ 场景调查 3 工具（`get_service_dependencies`、`query_service_logs`、`get_recent_deployments`），基于 `TaskScope` 实现“用户授权 ∩ 2 跳可达依赖 + 工具级策略”前置拦截（共享数据库仅允许聚合指标与手册）。默认 Worker 只注册核心 3 工具；完整 6 工具由 Scenario/Eval 的 `NewScenarioRegistry` 装配，`search_knowledge` 为独立授权辅助工具（未装配到默认 Worker）。
   - **预算、重复保护与上下文工程**：每轮最多 10 次工具调用、10 次模型请求、单次 LLM 15s / Tool 5s 超时、满工具预算收敛；默认输出 Token 预算为 `2048`，Worker、Eval Agent 与 Fixed Workflow 共用同一默认来源（显式正数仍可覆盖）；拦截相同工具与规范化参数重复调用（超时保留 1 次有界重试）；日志聚合去重 + `16 KiB` 输入预算裁剪（保 `facts` 与 `tool_call_id` 配对完整）。
-  - **结构化事实引用与 v0.2 报告协议**：成功工具输出自动提取 `facts` 并绑定 `job/attempt/step/fact_id` 四元组回填原值；v0.2 引用有 Facts 的步骤必须提交有效 `fact_id`，索引异常不降级为自由文本兼容；支持 `report_version`、`diagnosis_status`（`SUPPORTED` / `SUSPECTED` / `INCONCLUSIVE` / `NO_ANOMALY`）与 `cause_code`；`NO_ANOMALY` 还要求不存在未恢复的当前观测查询失败。历史 v0.1 五字段报告保持既有兼容，历史终态报告不可变。
+  - **结构化事实引用与 v0.2 报告协议**：成功工具输出自动提取 `facts` 并绑定 `job/attempt/step/fact_id` 四元组回填原值；v0.2 引用有 Facts 的步骤必须提交有效 `fact_id`，索引异常不降级为自由文本兼容；支持 `report_version`、`diagnosis_status`（`SUPPORTED` / `SUSPECTED` / `INCONCLUSIVE` / `NO_ANOMALY`）与 `cause_code`；`NO_ANOMALY` 还要求不存在未恢复的当前观测查询失败。新生成报告统一强制 v0.2，不再接受旧五字段降级；历史已存储的五字段报告仍原样可读，历史终态报告不可变。
   - **全链路轻量追踪与脱敏审计**：`job_steps` + `job_llm_calls` 均经租约栅栏写入，按共享 `event_seq` 重建模型与工具交替时间线；合法输入规范化、非法输入脱敏记录类别与字节数、未知工具名归一为 `unknown_tool`、工单与日志凭证自动脱敏。
 - **离线评测体系（`internal/eval` + `cmd/eval`）**：15 例版本化场景（`dev` 10 + `holdout` 5，运行时与标准答案物理隔离），量化对比固定流程 vs 自主决策 Agent（历史 C6 归档模型为 `deepseek-flash`，R2 严格根因准确率 Agent `66.7%` vs Fixed `22.2%`，详见 [docs/c6-eval-report.md](docs/c6-eval-report.md)；样本仅 15 个合成案例，且历史 R2 两组输出预算不一致，不能外推为线上准确率或已统一预算复测）。
 - **运维知识库与授权检索（v0.3）**：
@@ -472,8 +472,8 @@ fi
 报告说明：
 
 - 只有 Job 状态为 `SUCCEEDED(2)` 时，`GET /api/v1/jobs/:id/report` 才返回 `200`；`PENDING`/`RUNNING`/`FAILED` 返回 `409`。
-- 默认 `LLM_MODE=mock` 使用 DemoMock，返回历史五字段报告：`summary`、`suspected_root_cause`、`evidence`（通常为 `step_no` + `detail`）、`recommended_actions`、`needs_human_confirmation`。不要承诺 DemoMock 一定包含 `report_version`、`diagnosis_status`、`cause_code`、`fact_id` 或 `fact`。
-- v0.2 结构化报告可能包含 `report_version`、`diagnosis_status`、`cause_code`、`fact_id` 与程序回填的 `fact`；`fact_id` 需要结合 `job_id + attempt_no + step_no + fact_id` 四元组追溯。只有成功且有 Facts 的步骤才强制 `fact_id`；无 Facts 的成功步骤可保留 `step_no + detail` 兼容引用，`detail` 是步骤级兼容文本，不是已校验的 `Fact`。
+- 默认 `LLM_MODE=mock` 使用 DemoMock，新报告始终符合 v0.2：包含 `report_version`、`diagnosis_status`、`cause_code`；结论与引用证据保持一致，有可引用事实的步骤使用相关真实 `fact_id`，关键观测缺失或失败时返回 `INCONCLUSIVE`，不会凭空引用事实或失败步骤。
+- 新报告引用有 Facts 的成功步骤必须提交有效 `fact_id`，程序回填真实 `fact` 与 `detail`；`fact_id` 需要结合 `job_id + attempt_no + step_no + fact_id` 四元组追溯。确实无事实的成功步骤可使用 `step_no` + 非空 `detail`，它只是步骤级文本，不是已校验的 `Fact`。历史数据库中已存储的旧五字段报告仍可原样读取，不补造字段。
 - 支持真实模型客户端只改变推理来源，不代表默认 Worker 使用真实业务监控数据；当前默认指标与手册来自内置 fixture。
 
 ### 6. 人工确认并关闭工单

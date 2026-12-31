@@ -372,6 +372,7 @@ RETURNING id;
 - 返回 ID：若工单已关闭则回滚并返回 409；否则同事务插入 Outbox 事件，payload = {"job_id": id, "expected_attempt": 0}。OPEN 工单转 IN_PROGRESS，提交后才返回 202。
 - 无返回 ID：结束事务，在新查询中按 user_id 与 key 查已有记录，hash 一致则返回已有 ID，hash 不一致返回 409。不允许先 SELECT 再无约束 INSERT。
 - 任务使用提交时工单快照；编辑工单不会改变已创建任务的诊断输入。
+- 工单状态更新使用基于旧状态的条件更新（CAS），SQL 同时约束 `id`、`user_id` 与 `expected old status`，不新增 `version` 字段，也不使用全局互斥锁。OPEN → IN_PROGRESS → RESOLVED 的状态机、同状态幂等重放和禁止跳级/回退保持不变。条件更新未命中时，必须在当前用户范围内重新读取：不存在或属于其他用户返回 404；已由并发请求推进到相同目标状态时按幂等重放返回当前记录；已被推进到更高状态返回 409，不得覆盖新状态。提交诊断事务中的 `GetByIDForUpdate` 行锁与 `UpdateStatusTx` 同样带旧状态条件，保证 OPEN → IN_PROGRESS 不会覆盖并发人工推进的状态。
 
 ### 5.2 Outbox Publisher（多实例抢占与租约栅栏）
 
@@ -416,6 +417,19 @@ WHERE id = $2 AND status = 1 AND run_token = $3 AND lease_until > NOW();
 - 先从 PG 校验任务归属与 SUCCEEDED，再读取 Redis 报告缓存；终态报告不可变，TTL 1h，缓存异常回源 PG，运行状态直查数据库。
 - 普通接口按用户固定窗口限流（Redis Lua 原子 INCR + EXPIRE），故障降级为带键数量上限的单机内存限流。
 - POST diagnose 使用用户与全局频率配额，例如每分钟 3/10 次，可配置；Redis 不可用 fail-closed 503。Worker 默认并发 2，模型执行次数、步数与输出 token 有预算。频率限制不等于跨实例严格并发/金额额度。
+
+### 5.6 API HTTP 生命周期与优雅停机
+
+`cmd/api` 使用标准库 `http.Server` 托管 Gin Router，不再依赖无显式超时的 `r.Run`。API 只处理短 JSON 请求（鉴权、限流、工单 CRUD、任务提交与报告读取），无流式响应或长轮询，因此固定设置：`ReadHeaderTimeout=5s`、`ReadTimeout=10s`、`WriteTimeout=15s`、`IdleTimeout=60s`，不新增环境变量。较短读超时用于限制慢请求头/慢请求体占用连接与 goroutine，写超时覆盖鉴权查询、限流、缓存与短事务的合理上限，空闲超时允许连接复用于本地演示与常规反向代理场景。
+
+进程使用 `signal.NotifyContext` 监听 `SIGINT`/`SIGTERM`。启动时先同步绑定监听地址，端口占用等绑定失败直接返回错误，不得进入等待信号的阻塞状态；`Serve` 返回 `http.ErrServerClosed` 视为正常关闭，其他启动/运行错误返回给主函数。收到停机信号后：
+
+- 立即停止接受新连接，正常路径由 `Shutdown` 等待已进入的请求完成；`Shutdown` 成功返回时可保证在途请求已结束。
+- `Shutdown` 必须使用独立且未被信号取消的 context，并设置固定 10 秒宽限期（与 Worker drain 默认值一致）。
+- 宽限期耗尽后调用 `Close` 强制关闭剩余连接，并等待 `Serve` goroutine 退出，避免 `Serve` goroutine 泄漏；`Shutdown`/`Close` 与真实 `Serve` 错误需正确区分并返回。`Close` 只强制关闭连接，不等待、也不保证所有 Handler goroutine 都已执行结束。
+- 数据库连接池与 Redis 客户端在 `serveHTTP` 返回后释放：正常 `Shutdown` 完成时在途请求已完成，因此不会早于请求释放；强制 `Close` 路径只保证连接关闭与 `Serve` 返回，不能保证仍在执行的 Handler goroutine 不再访问依赖。
+
+测试使用临时监听端口、可控 Handler 与 channel/context 确定性覆盖正常启停、已进入请求在宽限期内完成、超时强制关闭连接并返回、启动失败立即返回、`http.ErrServerClosed` 不被当作异常，不依赖固定端口或长时间 sleep。
 
 ---
 
@@ -505,28 +519,34 @@ B4 真实模型三例实测由 `internal/agent/scenario_live_test.go` 提供，�
 
 生产 Worker 使用 `Loop.RunForJob(job_id, ticket_id, attempt_no)` 绑定本轮索引；原 `Run` 保留兼容并以 `ticket_id` 作为 job scope。固定流程提供 `RunFixedWorkflowForJob`，旧 `RunFixedWorkflow` 签名保留并使用 ticket ID 作为兼容 scope。索引查询必须匹配 job、attempt、step 和 fact ID，失败步骤不入索引；`fact_id` 重复或不属于本轮均拒绝。
 
-报告解码使用不含 `fact` 字段的私有 evidence 类型并启用未知字段拒绝。模型可以只提交 `{ "step_no": 4, "fact_id": "s4_f1" }`；程序从本轮索引回填原始 `Fact`，并按服务、事实名和值生成 `detail`。没有 `fact_id` 的旧/mock 报告继续使用 A1 规则：必须引用成功步骤且提供非空 `detail`。模型伪造的 `fact` 对象始终拒绝。
+报告解码使用不含 `fact` 字段的私有 evidence 类型并启用未知字段拒绝。模型可以只提交 `{ "step_no": 4, "fact_id": "s4_f1" }`；程序从本轮索引回填原始 `Fact`，并按服务、事实名和值生成 `detail`。仅当目标成功步骤已登记为确实没有可引用事实时，才允许 `step_no` + 非空 `detail`；有可引用事实的步骤必须使用合法 `fact_id`（详见 6.10）。模型伪造的 `fact` 对象始终拒绝。
 
 `FactIndex` 除 `job/attempt/step/fact` 四元组事实映射外，还必须登记每个成功步骤的事实状态，区分：该成功步骤已登记可引用事实、该成功步骤已登记且确实没有可引用事实、未登记/作用域不匹配/登记异常。只有成功且审计已落盘的 `StepRecorder` 步骤才允许登记；失败状态、作用域错误、非法步骤号或包含非法 `fact_id` 的登记不得创建“无事实”状态，也不得保存部分非法事实。判断步骤是否具有事实只能依据该登记状态与事实映射，不得通过 fact_id 命名规则猜测、遍历推断或搜索工具 JSON/模型 detail 来判断。
 
 `fact_id` 的规范形式为 `s<stepNo>_f<positiveOrdinal>`：步骤号使用规范十进制正整数，序号必须是程序生成的正十进制整数，不接受前导零（如 `s2_f01`）、正负号（如 `s2_f+1`）、空白或其他非规范格式；序号不要求连续（如 `s2_f10` 合法）。`RecordStep` 必须先在内存中完整校验本批全部 `fact_id` 的规范性与唯一性，再统一写入事实映射与步骤登记；同一批出现重复 `fact_id`（即使 Value 相同）或任意非法 `fact_id` 时拒绝整批登记，不得部分写入、不得以后一条覆盖前一条、不得使登记数量与唯一事实数量不一致，也不得登记为无事实步骤。已成功登记的步骤不得被后续重复登记覆盖。
 
-### 6.10 C2 v0.2 报告协议与历史兼容
+### 6.10 C2 v0.2 报告协议与历史报告读取
 
-新报告使用 `report_version: "v0.2"`、`diagnosis_status`（`SUPPORTED`、`SUSPECTED`、`INCONCLUSIVE`、`NO_ANOMALY`）和 `cause_code`。三个新字段只要出现任意一个，即启用 v0.2 严格校验：空 `report_version` 归一为 `v0.2`，非空版本必须精确匹配；状态必须属于上述枚举；`cause_code` 必填，匹配 `[a-z0-9_-]{1,64}`。全部省略时按旧五字段报告执行原 A1/C1 校验，不自动补写新字段。
+新生成的诊断报告统一使用 v0.2 协议，不再提供旧五字段降级路径：`report_version` 必须显式存在且为字符串 `"v0.2"`；`diagnosis_status` 必须显式存在且为 `SUPPORTED`、`SUSPECTED`、`INCONCLUSIVE`、`NO_ANOMALY` 之一；`cause_code` 必须显式存在且匹配 `[a-z0-9_-]{1,64}`。任一字段缺失、`null`、空字符串、错误类型、未知版本或未知状态均按 `ErrInvalidDiagnosisReport` 拒绝。删除新报告解析中的旧五字段分支及 `v2Protocol` 双轨判定，不新增兼容开关或版本选择框架。Agent Loop 与 Fixed Workflow 共用同一严格报告解析规则。
+
+协议收紧原因：旧逻辑以三个字段是否出现决定是否启用 v0.2 严格校验，模型省略字段即可绕过事实引用与状态证据约束；项目现阶段以 v0.2 作为唯一新报告协议，因此取消新生成报告的旧协议兼容负担，仅保留历史已存储报告的读取兼容。
 
 v0.2 状态规则：`SUPPORTED` 至少引用一条当前观测事实；`SUSPECTED` 至少有一条有效证据；`INCONCLUSIVE` 允许空证据；`NO_ANOMALY` 至少引用一条当前观测事实。当前观测仅指 `metric`、`log_group`、`deployment`、`dependency` facts；`runbook` 与 `ticket` 只能辅助解释。失败工具步骤不是事实，查询失败绝不能支撑 `NO_ANOMALY`。
 
 v0.2 事实引用严格性（防止自由文本 detail 绕过已存在事实的校验）：
 
-- 协议识别继续使用现有 `v2Protocol` 判定：`report_version`、`diagnosis_status`、`cause_code` 任一字段出现即进入 v0.2 严格校验；三者全部省略仍按旧版五字段报告执行原有 A1/C1 兼容规则，不因当前实现能够提取事实而失效，也不把缺失版本字段自动视为 v0.2。
-- v0.2 报告引用一个成功且已登记可引用事实的步骤时，必须提交有效的 `fact_id`；即使模型提供的 `detail` 与真实值一致，缺少 `fact_id` 也必须拒绝。只有目标成功步骤已登记为“确实没有可引用事实”时，才允许继续使用 `step_no` + 非空 `detail` 的兼容入口。
+- 所有新报告一律执行严格协议与事实校验，不使用参与字段探测；`report_version`、`diagnosis_status`、`cause_code` 任一缺失或非法都直接拒绝。
+- 新报告引用一个成功且已登记可引用事实的步骤时，必须提交有效的 `fact_id`；即使模型提供的 `detail` 与真实值一致，缺少 `fact_id` 也必须拒绝。只有目标成功步骤已登记为“确实没有可引用事实”时，才允许使用 `step_no` + 非空 `detail`。
 - FactIndex 为 nil、Job/Attempt 作用域不匹配、目标步骤未登记、步骤状态异常或事实登记异常时，必须按 `ErrInvalidDiagnosisReport` 安全拒绝，不得降级为“该步骤没有 Facts”。失败步骤、未知步骤、越界 `step_no`，以及其他 Job/Attempt/步骤的 Fact 均不是有效引用。
 - 每一条 evidence 独立校验；任意一条非法证据导致整份报告拒绝，不得静默删除非法证据、自动猜测/补选 fact_id 或替模型选择某条事实。模型直接提交 `fact` 对象继续拒绝。
-- 有效 `fact_id` 引用仍由程序从本轮 FactIndex 回填原始 `Fact` 并生成 `detail`，模型提供的 `detail` 不得覆盖程序回填内容。允许兼容的自由文本 `detail` 仅属于步骤级引用，不产生 `Evidence.Fact`，不得被标记为已校验 Fact，也不能满足 `SUPPORTED` / `NO_ANOMALY` 对当前观测事实的要求。
-- `NO_ANOMALY` 同时保留 BUG-03 的未恢复观测缺口规则；历史已存储报告、Job Report API 返回、缓存命中/回源字节表示及旧五字段报告均不因本约束改变。本次收紧未重新调用真实模型评测，历史 C6 归档保持原样，不得宣称已获得新协议下的真实模型评测结果。
+- 有效 `fact_id` 引用仍由程序从本轮 FactIndex 回填原始 `Fact` 并生成 `detail`，模型提供的 `detail` 不得覆盖程序回填内容。允许的自由文本 `detail` 仅属于无事实步骤的步骤级引用，不产生 `Evidence.Fact`，不得被标记为已校验 Fact，也不能满足 `SUPPORTED` / `NO_ANOMALY` 对当前观测事实的要求。
+- `NO_ANOMALY` 同时保留 BUG-03 的未恢复观测缺口规则。`needs_human_confirmation` 等已有必要字段校验、整型转换边界与事实作用域保护继续保留。
+- DemoMockLLMClient 与 Eval mock 必须生成合法 v0.2 报告；DemoMock 根据实际工具观测结果中的结构化事实选择与诊断结论相关的证据，`diagnosis_status`、`cause_code`、`suspected_root_cause` 与引用事实保持一致。关键指标缺失、指标查询失败或实际值不支持异常时返回 `INCONCLUSIVE` / `insufficient_evidence`，不得仅凭服务名补造异常或健康结论；不得虚构事实、引用失败步骤、硬编码 `fact_id`、依赖 facts 数组顺序或直接读取 fixture/评测答案。
+- 本次收紧未重新调用真实模型评测，历史 C6 归档保持原样，不得宣称已获得新协议下的真实模型评测结果。
 
-验收条件：v0.2 对有事实步骤仅提交 detail（无论内容真伪）被拒绝；有效 fact_id 引用通过且 detail 由程序回填；同一报告混合有效 fact_id 与有事实步骤的非法 detail 整份拒绝；确实无事实的成功步骤 detail 在符合协议条件时通过；索引为空/作用域错误/未登记/失败步骤/越界步骤不得降级通过；旧五字段报告即使步骤可提取事实仍按旧规则通过；DemoMock 正常；Fixed Workflow 与 Agent 规则一致；BUG-03 缺口测试继续通过。
+历史报告读取兼容与新报告生成严格分离：历史数据库中已经存储的旧五字段 `diagnosis_jobs.result`、Job Report API 返回与 Redis 缓存命中/回源行为保持原样，不修改历史数据、不补造版本/状态/原因码或 fact ID，也不为历史读取重新引入新报告生成降级路径。历史终态 `diagnosis_jobs.result` 不迁移、不重写；该列为 PostgreSQL `JSONB`，它保留 JSON 值，但不保证保留写入时的空白或键顺序。缓存 miss 路径将数据库驱动返回的 JSONB 表示直接写入缓存并返回；缓存 hit 路径直接返回同一缓存字节，因此历史报告两种读取路径必须逐字节一致。
+
+验收条件：合法 v0.2 报告通过；旧五字段新报告被拒绝；三个协议字段任意缺失、空版本、未知版本、`null`、非法类型被拒绝；有事实步骤仅提交 detail（无论内容真伪）被拒绝；有效 fact_id 引用通过且 detail 由程序回填；同一报告混合有效 fact_id 与有事实步骤的非法 detail 整份拒绝；确实无事实的成功步骤 detail 在符合协议条件时通过；索引为空/作用域错误/未登记/失败步骤/越界步骤不得降级通过；失败步骤及跨 Job/Attempt 引用被拒绝；DemoMock 完整执行通过；Fixed Workflow 与 Agent 规则一致；BUG-03 缺口测试继续通过；历史旧报告读取与缓存命中/回源字节一致行为保持通过。
 
 `NO_ANOMALY` 的观测缺口规则（防止其他成功观测掩盖未恢复的查询失败）：
 
@@ -541,7 +561,7 @@ v0.2 事实引用严格性（防止自由文本 detail 绕过已存在事实的�
 
 验收条件：指标成功但日志超时且未重试的 `NO_ANOMALY` 被拒绝；相同查询超时后重试成功可恢复；不同服务或窗口成功不能清除原失败；重复调用拦截不改变缺口；合法空结果不误报失败；辅助工具失败不单独形成缺口；Fixed Workflow 与 Agent 拒绝规则一致；不同 Job/Attempt 不串扰；`INCONCLUSIVE`、`SUPPORTED`、`SUSPECTED` 与历史协议测试保持通过。
 
-历史终态 `diagnosis_jobs.result` 不迁移、不重写、不补造版本、状态、原因码或 fact ID。该列为 PostgreSQL `JSONB`：它保留 JSON 值，但不保证保留写入时的空白或键顺序。缓存 miss 路径将数据库驱动返回的 JSONB 表示直接写入缓存并返回；缓存 hit 路径直接返回同一缓存字节，因此旧报告两种读取路径必须逐字节一致，且不得增补新字段。新旧报告按字段是否出现区分，不根据读取时间或缓存路径改变结构。
+历史终态 `diagnosis_jobs.result` 不迁移、不重写、不补造版本、状态、原因码或 fact ID。该列为 PostgreSQL `JSONB`：它保留 JSON 值，但不保证保留写入时的空白或键顺序。缓存 miss 路径将数据库驱动返回的 JSONB 表示直接写入缓存并返回；缓存 hit 路径直接返回同一缓存字节，因此历史报告两种读取路径必须逐字节一致，且不得增补新字段。历史报告读取路径不解析或重新校验报告协议；新报告生成路径统一严格要求 v0.2，两者不得混用。
 
 ### 6.11 C3 上下文压缩与消息预算
 
@@ -609,7 +629,7 @@ Worker 只有在获得可信的用户知识 scope 授权来源后才能装配此
 
 ## 七、REST API 契约（9 个核心接口）
 
-所有接口均需 Header：`X-API-Key: <key>`（映射为 `ctx.UserID`）。所有单资源查询/修改必须校验 `user_id` 归属，无效密钥 401、越权资源统一 404、非法状态流转 409、限流 429，输入长度限制。PATCH 仅允许 OPEN → IN_PROGRESS → RESOLVED 或同状态重放。禁止删除，保留审计；limit 默认 20 最大 100，offset 非负，按 created_at DESC, id DESC 排序。
+所有接口均需 Header：`X-API-Key: <key>`（映射为 `ctx.UserID`）。所有单资源查询/修改必须校验 `user_id` 归属，无效密钥 401、越权资源统一 404、非法状态流转 409、限流 429，输入长度限制。PATCH 仅允许 OPEN → IN_PROGRESS → RESOLVED 或同状态重放；并发更新使用旧状态条件更新，同目标并发按幂等重放处理，更高状态的并发推进返回 409，不得回退。禁止删除，保留审计；limit 默认 20 最大 100，offset 非负，按 created_at DESC, id DESC 排序。
 
 `cmd/api` 当前实际注册 9 个核心业务接口（下表）以及辅助接口：`GET /healthz`（公开存活检查）、`GET /api/v1/whoami`（位于 `/api/v1` 鉴权与默认限流组内，返回当前 `user_id`）。
 

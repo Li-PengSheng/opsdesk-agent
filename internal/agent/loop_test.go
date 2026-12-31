@@ -76,9 +76,9 @@ func TestLoopRunValidatesV2DiagnosisStatuses(t *testing.T) {
 			toolName: "query_service_metrics", wantErr: true,
 		},
 		{
-			name:     "inconclusive allows empty evidence and normalizes empty version",
+			name:     "inconclusive rejects empty version",
 			report:   `{"report_version":"","summary":"summary","suspected_root_cause":"insufficient observations","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_data","evidence":[],"recommended_actions":["collect metrics"],"needs_human_confirmation":true}`,
-			toolName: "query_service_metrics", wantVersion: "v0.2",
+			toolName: "query_service_metrics", wantErr: true,
 		},
 		{
 			name:     "no anomaly with current metric",
@@ -144,6 +144,67 @@ func TestLoopRunValidatesV2DiagnosisStatuses(t *testing.T) {
 	}
 }
 
+// New reports must always carry all three v0.2 protocol fields explicitly;
+// missing, null, empty, non-string, or unknown values must be rejected rather
+// than falling back to the removed five-field compatibility path.
+func TestParseDiagnosisReportRequiresExplicitV2ProtocolFields(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{name: "valid baseline", mutate: func(map[string]any) {}},
+		{name: "legacy five fields", mutate: func(m map[string]any) {
+			delete(m, "report_version")
+			delete(m, "diagnosis_status")
+			delete(m, "cause_code")
+		}},
+		{name: "missing report version", mutate: func(m map[string]any) { delete(m, "report_version") }},
+		{name: "null report version", mutate: func(m map[string]any) { m["report_version"] = nil }},
+		{name: "empty report version", mutate: func(m map[string]any) { m["report_version"] = "" }},
+		{name: "unknown report version", mutate: func(m map[string]any) { m["report_version"] = "v0.3" }},
+		{name: "non-string report version", mutate: func(m map[string]any) { m["report_version"] = 2 }},
+		{name: "missing diagnosis status", mutate: func(m map[string]any) { delete(m, "diagnosis_status") }},
+		{name: "null diagnosis status", mutate: func(m map[string]any) { m["diagnosis_status"] = nil }},
+		{name: "empty diagnosis status", mutate: func(m map[string]any) { m["diagnosis_status"] = "" }},
+		{name: "unknown diagnosis status", mutate: func(m map[string]any) { m["diagnosis_status"] = "MAYBE" }},
+		{name: "non-string diagnosis status", mutate: func(m map[string]any) { m["diagnosis_status"] = true }},
+		{name: "missing cause code", mutate: func(m map[string]any) { delete(m, "cause_code") }},
+		{name: "null cause code", mutate: func(m map[string]any) { m["cause_code"] = nil }},
+		{name: "empty cause code", mutate: func(m map[string]any) { m["cause_code"] = "" }},
+		{name: "invalid cause code", mutate: func(m map[string]any) { m["cause_code"] = "Invalid Cause" }},
+		{name: "non-string cause code", mutate: func(m map[string]any) { m["cause_code"] = []string{"cause"} }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			report := map[string]any{
+				"report_version":           ReportVersionV2,
+				"summary":                  "summary",
+				"suspected_root_cause":     "cause",
+				"diagnosis_status":         DiagnosisStatusInconclusive,
+				"cause_code":               "insufficient_evidence",
+				"evidence":                 []any{},
+				"recommended_actions":      []string{"verify"},
+				"needs_human_confirmation": true,
+			}
+			tc.mutate(report)
+			encoded, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = parseDiagnosisReport(string(encoded), map[int]bool{}, NewFactIndex(7001, 2), 7001, 2, nil)
+			if tc.name == "valid baseline" {
+				if err != nil {
+					t.Fatalf("valid baseline error = %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrInvalidDiagnosisReport) {
+				t.Fatalf("parseDiagnosisReport() error = %v, want ErrInvalidDiagnosisReport", err)
+			}
+		})
+	}
+}
+
 func runProtocolReport(t *testing.T, reportJSON, toolName string, toolErr error) ([]byte, error) {
 	t.Helper()
 	var result json.RawMessage
@@ -191,7 +252,7 @@ func TestLoopRunSharesEventSequenceAcrossLLMAndToolRecords(t *testing.T) {
 			}, nil
 		},
 		func(context.Context, ChatRequest) (ChatResponse, error) {
-			return ChatResponse{Model: "served-model", FinishReason: "stop", Content: `{"summary":"summary","suspected_root_cause":"cause","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Model: "served-model", FinishReason: "stop", Content: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 	loop, err := NewLoop(llm, NewRegistry(
@@ -301,7 +362,7 @@ func TestLoopStopsWhenLLMCallRecorderFails(t *testing.T) {
 }
 
 func TestLoopRunRecordsToolAndReturnsValidatedReport(t *testing.T) {
-	const finalReport = `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":1,"detail":"tool evidence"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`
+	const finalReport = `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"unknown","evidence":[{"step_no":1,"detail":"tool evidence"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`
 
 	llm := NewScriptedMockLLMClient([]MockStep{
 		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
@@ -367,8 +428,8 @@ func TestLoopRunRecordsToolAndReturnsValidatedReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, v2Field := range []string{"report_version", "diagnosis_status", "cause_code"} {
-		if _, exists := serializedFields[v2Field]; exists {
-			t.Errorf("legacy report unexpectedly serialized %q", v2Field)
+		if _, exists := serializedFields[v2Field]; !exists {
+			t.Errorf("v0.2 report did not serialize %q", v2Field)
 		}
 	}
 	if len(records) != 1 {
@@ -385,7 +446,7 @@ func TestLoopRunRecordsToolAndReturnsValidatedReport(t *testing.T) {
 
 // This regression test verifies facts are persisted and shown to the model before a citation is resolved.
 func TestLoopRunForJobInjectsAndResolvesFactCitation(t *testing.T) {
-	const reportJSON = `{"summary":"pool pressure","suspected_root_cause":"postgres pool saturation","evidence":[{"step_no":4,"fact_id":"s4_f1"}],"recommended_actions":["inspect pool limits"],"needs_human_confirmation":true}`
+	const reportJSON = `{"report_version":"v0.2","summary":"pool pressure","suspected_root_cause":"postgres pool saturation","diagnosis_status":"SUPPORTED","cause_code":"pool_exhausted","evidence":[{"step_no":4,"fact_id":"s4_f1"}],"recommended_actions":["inspect pool limits"],"needs_human_confirmation":true}`
 	result, records, finalMessages, err := runFactCitationLoop(t, reportJSON, false)
 	if err != nil {
 		t.Fatalf("RunForJob() error = %v", err)
@@ -441,24 +502,24 @@ func TestLoopRunForJobRejectsInvalidFactCitationsAndForgedFacts(t *testing.T) {
 	}{
 		{
 			name:       "nonexistent fact ID",
-			reportJSON: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":4,"fact_id":"s4_f99"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			reportJSON: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"pool_exhausted","evidence":[{"step_no":4,"fact_id":"s4_f99"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
 		},
 		{
 			name:       "fact ID from another step",
-			reportJSON: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":4,"fact_id":"s2_f1"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			reportJSON: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"pool_exhausted","evidence":[{"step_no":4,"fact_id":"s2_f1"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
 		},
 		{
 			name:       "failed step fact ID",
-			reportJSON: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":4,"fact_id":"s4_f1"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			reportJSON: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"pool_exhausted","evidence":[{"step_no":4,"fact_id":"s4_f1"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
 			failStep4:  true,
 		},
 		{
 			name:       "duplicate citation",
-			reportJSON: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":4,"fact_id":"s4_f1"},{"step_no":4,"fact_id":"s4_f1"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			reportJSON: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"pool_exhausted","evidence":[{"step_no":4,"fact_id":"s4_f1"},{"step_no":4,"fact_id":"s4_f1"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
 		},
 		{
 			name:       "model-supplied fact object",
-			reportJSON: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":4,"fact_id":"s4_f1","fact":{"fact_id":"s4_f1","kind":"metric","name":"connection_pool_usage_percent","value":1,"unit":"%","source":"fixture"}}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			reportJSON: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"pool_exhausted","evidence":[{"step_no":4,"fact_id":"s4_f1","fact":{"fact_id":"s4_f1","kind":"metric","name":"connection_pool_usage_percent","value":1,"unit":"%","source":"fixture"}}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
 		},
 	}
 	for _, tc := range tests {
@@ -509,7 +570,7 @@ func TestLoopRunRejectsFactAttachmentOverOutputLimit(t *testing.T) {
 			if got := req.Messages[len(req.Messages)-1].Content; got != `{"error":"tool result exceeds size limit"}` {
 				t.Errorf("oversized fact output returned to model = %q", got)
 			}
-			return ChatResponse{Content: `{"summary":"summary","suspected_root_cause":"uncertain","evidence":[],"recommended_actions":["investigate"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"uncertain","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["investigate"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 	var records []StepRecord
@@ -621,7 +682,7 @@ func TestLoopRunNormalizesValidToolInput(t *testing.T) {
 					}}}, nil
 				},
 				func(context.Context, ChatRequest) (ChatResponse, error) {
-					return ChatResponse{Content: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":1,"detail":"tool result"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
+					return ChatResponse{Content: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
 				},
 			})
 			loop, err := NewLoop(llm, NewRegistry(tc.tool), func(_ context.Context, rec StepRecord) error {
@@ -662,7 +723,7 @@ func TestLoopRunRedactsTicketSnapshotCredentials(t *testing.T) {
 		},
 		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
 			toolMessageContent = req.Messages[len(req.Messages)-1].Content
-			return ChatResponse{Content: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":1,"detail":"ticket snapshot"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 
@@ -731,7 +792,7 @@ func TestLoopRunRejectsOversizedRedactedTicketSnapshot(t *testing.T) {
 		},
 		func(_ context.Context, req ChatRequest) (ChatResponse, error) {
 			toolMessageContent = req.Messages[len(req.Messages)-1].Content
-			return ChatResponse{Content: `{"summary":"uncertain","suspected_root_cause":"snapshot too large","evidence":[],"recommended_actions":["inspect manually"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"uncertain","suspected_root_cause":"snapshot too large","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["inspect manually"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 
@@ -811,7 +872,7 @@ func TestLoopRunSanitizesInvalidMetricsArguments(t *testing.T) {
 					if toolMessageContent != `{"error":"invalid tool arguments"}` {
 						t.Errorf("tool error exposed unexpected content: %q", toolMessageContent)
 					}
-					return ChatResponse{Content: `{"summary":"uncertain","suspected_root_cause":"invalid metrics input","evidence":[],"recommended_actions":["check manually"],"needs_human_confirmation":true}`}, nil
+					return ChatResponse{Content: `{"report_version":"v0.2","summary":"uncertain","suspected_root_cause":"invalid metrics input","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["check manually"],"needs_human_confirmation":true}`}, nil
 				},
 			})
 
@@ -887,7 +948,7 @@ func TestLoopRunSanitizesToolErrorAndContinues(t *testing.T) {
 			if toolMessage.Content != `{"error":"unknown tool"}` {
 				t.Errorf("tool error exposed unexpected content: %q", toolMessage.Content)
 			}
-			return ChatResponse{Content: `{"summary":"uncertain","suspected_root_cause":"unknown","evidence":[],"recommended_actions":["check manually"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"uncertain","suspected_root_cause":"unknown","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["check manually"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 
@@ -957,7 +1018,7 @@ func TestLoopRunSanitizesInvalidKnownToolInput(t *testing.T) {
 			if toolMessageContent != `{"error":"invalid tool arguments"}` {
 				t.Errorf("tool error exposed unexpected content: %q", toolMessageContent)
 			}
-			return ChatResponse{Content: `{"summary":"uncertain","suspected_root_cause":"unknown","evidence":[],"recommended_actions":["check manually"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"uncertain","suspected_root_cause":"unknown","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["check manually"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 
@@ -1015,7 +1076,7 @@ func TestLoopRunRecordsSafeInputWhenToolTimesOut(t *testing.T) {
 			if got := req.Messages[len(req.Messages)-1].Content; got != `{"error":"tool timed out"}` {
 				t.Errorf("tool message = %q, want sanitized timeout error", got)
 			}
-			return ChatResponse{Content: `{"summary":"uncertain","suspected_root_cause":"tool timed out","evidence":[],"recommended_actions":["retry manually"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"uncertain","suspected_root_cause":"tool timed out","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["retry manually"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 
@@ -1061,7 +1122,7 @@ func TestLoopRunRecordsSafeInputWhenToolTimesOut(t *testing.T) {
 func TestLoopRunReturnsEmptyEvidenceArray(t *testing.T) {
 	llm := NewScriptedMockLLMClient([]MockStep{
 		func(context.Context, ChatRequest) (ChatResponse, error) {
-			return ChatResponse{Content: `{"summary":"summary","suspected_root_cause":"uncertain","recommended_actions":["investigate"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"uncertain","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","recommended_actions":["investigate"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 	loop, err := NewLoop(llm, NewRegistry(), func(context.Context, StepRecord) error { return nil }, 100)
@@ -1095,22 +1156,22 @@ func TestLoopRunValidatesNeedsHumanConfirmation(t *testing.T) {
 	}{
 		{
 			name:    "reject missing field",
-			report:  `{"summary":"summary","suspected_root_cause":"cause","recommended_actions":["verify"]}`,
+			report:  `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","recommended_actions":["verify"]}`,
 			wantErr: true,
 		},
 		{
 			name:    "reject null field",
-			report:  `{"summary":"summary","suspected_root_cause":"cause","recommended_actions":["verify"],"needs_human_confirmation":null}`,
+			report:  `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","recommended_actions":["verify"],"needs_human_confirmation":null}`,
 			wantErr: true,
 		},
 		{
 			name:                  "preserve explicit false",
-			report:                `{"summary":"summary","suspected_root_cause":"cause","recommended_actions":["verify"],"needs_human_confirmation":false}`,
+			report:                `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","recommended_actions":["verify"],"needs_human_confirmation":false}`,
 			wantNeedsConfirmation: "false",
 		},
 		{
 			name:                  "preserve explicit true",
-			report:                `{"summary":"summary","suspected_root_cause":"cause","recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			report:                `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","recommended_actions":["verify"],"needs_human_confirmation":true}`,
 			wantNeedsConfirmation: "true",
 		},
 	}
@@ -1156,7 +1217,7 @@ func TestLoopRunValidatesNeedsHumanConfirmation(t *testing.T) {
 func TestLoopRunRejectsEvidenceOutsideExecutedSteps(t *testing.T) {
 	llm := NewScriptedMockLLMClient([]MockStep{
 		func(context.Context, ChatRequest) (ChatResponse, error) {
-			return ChatResponse{Content: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":1,"detail":"invented"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"unknown","evidence":[{"step_no":1,"detail":"invented"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 	loop, err := NewLoop(llm, NewRegistry(), func(context.Context, StepRecord) error { return nil }, 100)
@@ -1264,7 +1325,7 @@ func TestLoopRunFinalizesAfterUsingToolBudget(t *testing.T) {
 			Arguments: json.RawMessage(fmt.Sprintf(`{"n":%d}`, i+1)),
 		}
 	}
-	const finalReport = `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":10,"detail":"last observed result"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`
+	const finalReport = `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"unknown","evidence":[{"step_no":10,"detail":"last observed result"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`
 	var llmCalls int
 	var executions int
 	var records []StepRecord
@@ -1349,27 +1410,27 @@ func TestLoopRunEvidenceMustReferenceSuccessfulStep(t *testing.T) {
 	}{
 		{
 			name:    "reject failed step",
-			report:  `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":1,"detail":"timeout"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			report:  `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"unknown","evidence":[{"step_no":1,"detail":"timeout"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
 			wantErr: true,
 		},
 		{
 			name:      "accept successful step without renumbering",
-			report:    `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":2,"detail":"runbook result"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			report:    `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"unknown","evidence":[{"step_no":2,"detail":"runbook result"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
 			wantStep2: true,
 		},
 		{
 			name:    "reject step zero",
-			report:  `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":0,"detail":"invalid"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			report:  `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"unknown","evidence":[{"step_no":0,"detail":"invalid"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
 			wantErr: true,
 		},
 		{
 			name:    "reject step beyond executed steps",
-			report:  `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":3,"detail":"invalid"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			report:  `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"unknown","evidence":[{"step_no":3,"detail":"invalid"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`,
 			wantErr: true,
 		},
 		{
 			name:      "normalize omitted evidence to empty array",
-			report:    `{"summary":"summary","suspected_root_cause":"cause","recommended_actions":["verify"],"needs_human_confirmation":true}`,
+			report:    `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","recommended_actions":["verify"],"needs_human_confirmation":true}`,
 			wantEmpty: true,
 		},
 	}
@@ -1497,7 +1558,7 @@ func TestLoopRunBlocksSuccessfulDuplicateWithCanonicalArguments(t *testing.T) {
 		},
 		func(context.Context, ChatRequest) (ChatResponse, error) {
 			llmCalls++
-			return ChatResponse{Content: `{"summary":"uncertain","suspected_root_cause":"insufficient observations","evidence":[{"step_no":3,"detail":"alternate source checked"}],"recommended_actions":["collect more data"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"uncertain","suspected_root_cause":"insufficient observations","diagnosis_status":"SUSPECTED","cause_code":"unknown","evidence":[{"step_no":3,"detail":"alternate source checked"}],"recommended_actions":["collect more data"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 	registry := NewRegistry(
@@ -1551,7 +1612,7 @@ func TestLoopRunAllowsChangedArgumentsForSameTool(t *testing.T) {
 			return ChatResponse{ToolCalls: []ToolCall{{ID: "narrow", Name: "metrics", Arguments: json.RawMessage(`{"window":"5m"}`)}}}, nil
 		},
 		func(context.Context, ChatRequest) (ChatResponse, error) {
-			return ChatResponse{Content: `{"summary":"summary","suspected_root_cause":"cause","evidence":[{"step_no":2,"detail":"5m metrics"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"SUSPECTED","cause_code":"unknown","evidence":[{"step_no":2,"detail":"5m metrics"}],"recommended_actions":["verify"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 	var records []StepRecord
@@ -1597,7 +1658,7 @@ func TestLoopRunBoundsTimeoutRetries(t *testing.T) {
 			if got := req.Messages[len(req.Messages)-1].Content; got != `{"error":"duplicate tool call; use previous result or query another source"}` {
 				t.Errorf("blocked retry feedback = %q", got)
 			}
-			return ChatResponse{Content: `{"summary":"uncertain","suspected_root_cause":"metrics unavailable","evidence":[],"recommended_actions":["inspect another source"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"uncertain","suspected_root_cause":"metrics unavailable","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["inspect another source"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 	var records []StepRecord

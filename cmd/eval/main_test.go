@@ -15,7 +15,7 @@ type capturingBudgetLLM struct {
 
 func (c *capturingBudgetLLM) Chat(_ context.Context, req agent.ChatRequest) (agent.ChatResponse, error) {
 	c.maxTokens = append(c.maxTokens, req.MaxTokens)
-	const report = `{"summary":"summary","suspected_root_cause":"cause","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`
+	const report = `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`
 	return agent.ChatResponse{Content: report, Model: "fake", FinishReason: "stop"}, nil
 }
 

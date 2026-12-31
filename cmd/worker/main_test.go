@@ -11,7 +11,7 @@ import (
 // and observes the real ChatRequest, so reintroducing a literal budget override
 // in Worker fails here instead of only changing a constant.
 func TestWorkerLoopUsesSharedDefaultTokenBudget(t *testing.T) {
-	const finalReport = `{"summary":"summary","suspected_root_cause":"cause","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`
+	const finalReport = `{"report_version":"v0.2","summary":"summary","suspected_root_cause":"cause","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["verify"],"needs_human_confirmation":true}`
 	var got int
 	llm := agent.NewScriptedMockLLMClient([]agent.MockStep{
 		func(_ context.Context, req agent.ChatRequest) (agent.ChatResponse, error) {

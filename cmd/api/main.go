@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
-
+	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -25,6 +29,17 @@ func main() {
 	}
 }
 
+const (
+	// The API only serves short JSON requests. These fixed limits bound slow or
+	// idle connections without adding deployment-specific environment knobs.
+	httpReadHeaderTimeout = 5 * time.Second
+	httpReadTimeout       = 10 * time.Second
+	httpWriteTimeout      = 15 * time.Second
+	httpIdleTimeout       = 60 * time.Second
+	// Match the Worker drain window so shutdown stays bounded and predictable.
+	httpShutdownTimeout = 10 * time.Second
+)
+
 func run() error {
 	ctx := context.Background()
 
@@ -37,6 +52,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Defers release dependencies only after serveHTTP has finished shutdown or
+	// forced close, so in-flight requests never observe a closed pool or Redis.
 	defer pool.Close()
 
 	redisClient := cache.NewClient(cfg.RedisAddr, cfg.RedisPassword)
@@ -93,5 +110,72 @@ func run() error {
 	v1.GET("/jobs/:id/report", jobHandler.GetReport)
 	v1.GET("/jobs/:id/trace", jobHandler.GetTrace)
 
-	return r.Run(cfg.HTTPAddr)
+	shutdownCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// Bind synchronously so port conflicts return immediately instead of leaving
+	// main blocked waiting for a signal that will never arrive.
+	listener, err := listenHTTP(cfg.HTTPAddr)
+	if err != nil {
+		return err
+	}
+	return serveHTTP(shutdownCtx, newHTTPServer(r, cfg.HTTPAddr), listener, httpShutdownTimeout)
+}
+
+func listenHTTP(addr string) (net.Listener, error) {
+	return net.Listen("tcp", addr)
+}
+
+func newHTTPServer(handler http.Handler, addr string) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: httpReadHeaderTimeout,
+		ReadTimeout:       httpReadTimeout,
+		WriteTimeout:      httpWriteTimeout,
+		IdleTimeout:       httpIdleTimeout,
+	}
+}
+
+// serveHTTP runs srv on listener until ctx is canceled or serving fails.
+// http.ErrServerClosed is a clean shutdown; any other Serve error is returned.
+func serveHTTP(ctx context.Context, srv *http.Server, listener net.Listener, shutdownTimeout time.Duration) error {
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- srv.Serve(listener)
+	}()
+
+	select {
+	case err := <-serveErr:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		// The signal context is already canceled, so Shutdown needs a fresh
+		// independent deadline to let in-flight requests finish. A successful
+		// Shutdown means those requests completed before deferred dependencies close.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		shutdownErr := srv.Shutdown(shutdownCtx)
+		if shutdownErr != nil {
+			// Shutdown stops accepting new work but does not force-close active
+			// connections after its deadline, so Close is required to make Serve
+			// exit. Close only closes connections; it does not wait for handler
+			// goroutines that may still be running when deferred dependencies close.
+			_ = srv.Close()
+		}
+		serveResult := <-serveErr
+		serveFailed := serveResult != nil && !errors.Is(serveResult, http.ErrServerClosed)
+		if shutdownErr != nil && serveFailed {
+			return errors.Join(shutdownErr, serveResult)
+		}
+		if shutdownErr != nil {
+			return shutdownErr
+		}
+		if serveFailed {
+			return serveResult
+		}
+		return nil
+	}
 }

@@ -284,7 +284,7 @@ func TestLoopTrimsOnlyOutboundHistoryAndKeepsFullAuditOutput(t *testing.T) {
 				req.Messages[3].Role != "tool" || req.Messages[3].ToolCallID != "large-b" {
 				t.Errorf("trimmed request messages = %+v; want pinned opening and newest complete round", req.Messages)
 			}
-			return ChatResponse{Content: `{"summary":"uncertain","suspected_root_cause":"insufficient observations","evidence":[],"recommended_actions":["collect smaller observations"],"needs_human_confirmation":true}`}, nil
+			return ChatResponse{Content: `{"report_version":"v0.2","summary":"uncertain","suspected_root_cause":"insufficient observations","diagnosis_status":"INCONCLUSIVE","cause_code":"insufficient_evidence","evidence":[],"recommended_actions":["collect smaller observations"],"needs_human_confirmation":true}`}, nil
 		},
 	})
 	registry := NewRegistry(
