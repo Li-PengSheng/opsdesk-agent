@@ -1,19 +1,30 @@
 ---
-title: OpsDesk — AI 智能工单与异步故障诊断平台（项目完整说明文档 v0.1.1）
+title: OpsDesk — AI 智能工单与异步故障诊断平台（项目说明文档 v0.4.0）
 tags:
   - OpsDesk
   - Go
   - PostgreSQL
   - Agent
   - 项目设计
-updated: 2026-12-27
+updated: 2026-12-31
 ---
 
-# OpsDesk — AI 智能工单与异步故障诊断平台（v0.1.1 规格说明书）
+# OpsDesk — AI 智能工单与异步故障诊断平台（v0.4.0 规格说明书）
 
 > [!info] 文档定位
-> 本文档是 **OpsDesk（仓库名：`opsdesk-agent`）** 的开发规格唯一事实来源（Single Source of Truth；设计目标，并非已实现）。
+> 本文档是 **OpsDesk（仓库名：`opsdesk-agent`）** 的开发规格唯一事实来源（Single Source of Truth；既记录现行约束，也保留历史演进上下文）。具体实现与验收以源码、测试和实验归档为准；阶段 F 尚未开发。
 > 无论是人类开发，还是交给 AI 编程助手（Cursor / Claude Code / Antigravity 等）辅助编码，**一律严格遵循本文档的选型、表结构、一致性契约与边界限制，禁止擅自扩展技术栈或过度设计。**
+
+### 版本基线说明
+
+- **当前项目实现基线：`v0.4.0`**。仓库已有历史 Tag `v0.1.1`、`v0.2.0`、`v0.4.0`；BUG-01～04 收尾修复位于 `v0.4.0` 之后的提交历史，未创建新的 Git Tag，也不声明 `v1.0.0` 已发布。
+- `v0.1`：历史 MVP 基线（初始五表、3 个只读工具、单 Worker 进程）。
+- `v0.1.1`：历史加固基线（失败步骤引用、审计脱敏、任务范围与真实模型验证）。
+- `v0.2`：结构化报告协议、事实引用、上下文预算、调用追踪与 15 例离线评测。
+- `v0.3`：版本化知识文档入库、`pg_trgm` 检索与 `search_knowledge` 工具边界（默认 Worker 未装配）。
+- `v0.4`：多实例 Outbox 抢占与发布租约、Consumer 优雅停机、多实例故障注入与 E5 1/2/4 逻辑 Worker 压测。
+
+历史版本号在各自章节与进度记录中保留原义；本文档的当前基线以 `v0.4.0` 及后续收尾修复为准。
 
 ---
 
@@ -25,7 +36,7 @@ updated: 2026-12-27
 ### 1.2 工程与求职定位
 * **对业务后端**：完整覆盖关系型数据库建模（PostgreSQL）、联合索引分页、唯一约束幂等、Transactional Outbox、RabbitMQ 异步消费与重试、Redis 限流/缓存与分级降级、用户资源越权防护。
 * **对 AI 应用工程**：完整覆盖 Go 原生 `Agent Loop`、只读 `Tool Calling` 白名单与参数校验、步骤级可观测审计（`job_steps`）、基于 Mock LLM 的异常场景可复现测试。
-* **工期约束**：单人 **2 周** 完成可运行、可测试、可演示的 v0.1 MVP。
+* **工期约束（历史 v0.1 计划）**：单人 **2 周** 完成可运行、可测试、可演示的 v0.1 MVP；后续阶段演进见 [ROADMAP.md](ROADMAP.md)。
 
 ---
 
@@ -51,9 +62,9 @@ updated: 2026-12-27
 - 使用 Docker Compose plugin（docker compose）。Go 依赖固定到 go.mod/go.sum，CI 与 Dockerfile 同工具链。以上为官方发布资料核对的起始基线，尚未验证镜像及依赖组合。
 - 官方版本链接：[Go](https://go.dev/dl/) · [PostgreSQL](https://www.postgresql.org/support/versioning/) · [Redis](https://redis.io/docs/latest/operate/oss_and_stack/install/version-mgmt/) · [RabbitMQ](https://www.rabbitmq.com/release-information) · [Gin](https://github.com/gin-gonic/gin/releases) · [pgx](https://github.com/jackc/pgx/releases) · [go-redis](https://github.com/redis/go-redis/releases) · [amqp091-go](https://github.com/rabbitmq/amqp091-go/releases) · [migrate](https://github.com/golang-migrate/migrate/releases)。
 
-### 坚决不做（v0.1 范围冻结）
+### 坚决不做（历史 v0.1 范围冻结）
 * ❌ 不做多 Agent 协作、不引入 LangChain/LangGraph 等重型框架
-* ❌ 不做 RAG、向量数据库（pgvector 等）和复杂知识库
+* ❌ 不做 RAG、向量数据库（pgvector 等）和复杂知识库（v0.3 仅引入 Markdown + PostgreSQL `pg_trgm` 关键词知识库，不引入向量数据库或重型 RAG 框架）
 * ❌ 不做 Kubernetes 部署、不拆微服务、不用 Kafka
 * ❌ 不做 RBAC 复杂权限系统、不做模型微调、不写复杂 Vue/React 前端（最后有余力再补极简静态 HTML）
 * ❌ 不配 RabbitMQ 死信队列/延时插件（延时重试统一由 Outbox `available_at` 扫表完成）
@@ -62,7 +73,7 @@ updated: 2026-12-27
 
 ## 三、系统架构与进程拓扑
 
-采用**单仓双进程**架构：
+采用**单仓 API + Worker 双进程**架构（v0.4 起 Worker 支持多实例并发；另提供离线/验证入口 `cmd/eval`、`cmd/ingest`、`cmd/bench`）：
 
 ```text
 [Client / 静态页]
@@ -82,8 +93,8 @@ updated: 2026-12-27
         │
         │ (Outbox 轮询 / 状态抢占 / 租约扫描 / 结果回写)
 ┌───────┴─────────────────────────────────┐
-│ cmd/worker (后台守护进程，包含 3 个协程)   │
-│  1. Outbox Publisher (单实例轮询发送 MQ)  │
+│ cmd/worker (每个实例 3 个协程；可多实例)  │
+│  1. Outbox Publisher (轮询并保留抢占租约)  │
 │  2. Job Consumer (消费 MQ -> Agent Loop) │
 │  3. Lease Reaper (扫描过期租约 -> 重置重试)│
 └───────▲─────────────────────────────────┘
@@ -93,32 +104,29 @@ updated: 2026-12-27
 └───────────────┘
 ```
 
-### 建议目录结构
+### 当前仓库目录概览
 ```text
 opsdesk-agent/
 ├── db/
-│   ├── migrations/               # golang-migrate SQL 迁移文件
-│   └── migrations_test.sql       # 迁移校验 SQL
+│   ├── migrations/               # 000001～000005 版本化 SQL 迁移
+│   └── migrations_test.sql       # 8 张表/关键列/回滚校验 SQL
 ├── cmd/
-│   ├── api/main.go               # HTTP 服务入口
-│   └── worker/main.go            # Outbox Publisher + Consumer + Lease Reaper 入口
+│   ├── api/                      # Gin HTTP 服务
+│   ├── worker/                   # Outbox Publisher + Job Consumer + Lease Reaper
+│   ├── eval/                     # 15 例 fixed/agent 离线评测入口
+│   ├── bench/                    # 多实例同进程调度压测入口
+│   ├── ingest/                   # 知识库导入与 rollback 版本切换
+│   ├── migrate/                  # 迁移执行入口
+│   └── seed/                     # 本地测试用户 seed
 ├── internal/
-│   ├── config/                   # 环境变量配置加载
-│   ├── db/
-│   │   └── postgres.go           # pgxpool 初始化与事务辅助
-│   ├── middleware/               # Auth (API Key), RateLimit, RequestID, Recovery
-│   ├── handler/                  # Gin HTTP Handlers (tickets, jobs)
-│   ├── service/                  # 业务逻辑层（工单、任务提交、Outbox、租约恢复）
-│   ├── repo/                     # 原生 pgx SQL 数据访问层
-│   ├── mq/                       # RabbitMQ 连接、Publisher、Consumer 封装
-│   ├── cache/                    # Redis 限流、缓存及降级封装
-│   └── agent/
-│       ├── loop.go               # Go Agent Loop 核心调度
-│       ├── llm.go                # LLMClient 接口、OpenAI 实现、Mock 实现
-│       └── tools.go              # Tool 接口与 3 个只读工具注册表
+│   ├── config/ db/ middleware/ handler/ service/ repo/ mq/ cache/
+│   ├── agent/                    # Loop、工具、facts、观测缺口、报告校验
+│   ├── scenario/                 # 合成场景、TaskScope、时序聚合
+│   ├── eval/                     # 离线评分与汇总
+│   └── knowledge/                # Markdown frontmatter 解析与章节切分
+├── testdata/                     # 场景、知识库、评测答案与历史归档
 ├── docs/
-│   ├── SPEC.md                   # 唯一正式规格（本文件）
-│   └── runbooks/                 # 示例故障处理手册（Markdown/YAML）
+│   └── SPEC.md                   # 唯一正式规格（本文件）
 ├── docker-compose.yml
 ├── Makefile
 └── README.md
@@ -126,9 +134,21 @@ opsdesk-agent/
 
 ---
 
-## 四、PostgreSQL 数据库设计（5 张核心表）
+## 四、PostgreSQL 数据库设计（当前 8 张业务表）
 
-> 状态约定统一使用 `SMALLINT`，由 Go 代码中的常量枚举映射。
+> 状态约定统一使用 `SMALLINT`，由 Go 代码中的常量枚举映射（知识库状态使用 `TEXT` 枚举）。
+>
+> 当前数据库由 `000001`～`000005` 五份迁移演进而来，共 8 张业务表：`users`、`tickets`、`diagnosis_jobs`、`job_steps`、`outbox_events`、`job_llm_calls`、`knowledge_documents`、`knowledge_chunks`。
+
+| 迁移 | 作用 |
+|---|---|
+| `000001_init` | 创建初始五表：`users`、`tickets`、`diagnosis_jobs`、`job_steps`、`outbox_events` |
+| `000002_job_llm_calls` | 为 `job_steps` 增加 `event_seq`，新增 LLM 调用审计表 `job_llm_calls` |
+| `000003_knowledge_base` | 新增版本化知识文档表 `knowledge_documents` 与分块表 `knowledge_chunks` |
+| `000004_knowledge_trgm` | 安装 `pg_trgm`，为知识章节路径与正文建立 GIN trigram 索引 |
+| `000005_outbox_claiming` | 为 `outbox_events` 增加 `PUBLISHING(2)` 状态、`publish_token`、`lease_until`、租约约束与部分索引 |
+
+以下 4.1～4.5 保留初始五表的历史基线 DDL（`000001`）；`000002`、`000005` 的增量变更在各节标注，知识库表在 4.7～4.9 说明。部分代码块是“当前合并结构示意”，不是单一迁移文件的原文。
 
 ### 4.1 `users`（用户与 API Key 映射）
 ```sql
@@ -226,6 +246,8 @@ CREATE TABLE job_steps (
 ### 4.5 `outbox_events`（可靠事件发布表）
 * 状态枚举：`0 = PENDING`，`1 = SENT`，`2 = PUBLISHING`（故障持续退避，不静默丢弃）
 
+以下为当前合并结构示意：`000001` 初始状态仅含 `0/1`，`000005` 增加 `PUBLISHING(2)`、发布令牌/租约、租约约束与部分索引（见 5.2）。
+
 ```sql
 CREATE TABLE outbox_events (
     id                BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -276,6 +298,59 @@ CREATE INDEX idx_job_llm_calls_timeline
 ```
 
 Token 列为 `NULL` 表示 provider 未报告用量，读取必须输出 JSON `null`，不得默认补 0。回滚顺序为先 `DROP TABLE job_llm_calls`，再移除 `job_steps.event_seq`；down migration 会删除这次新增的 LLM trace 行与事件序号，执行前需确认可丢弃该诊断追踪数据。原有 `job_steps` 与 `diagnosis_jobs` 数据不删除。
+
+### 4.7 `knowledge_documents`（000003 知识文档版本表）
+
+保存不可变文档版本与元数据；部分唯一索引保证每个 `doc_key` 至多一个 `active` 版本。字段与约束以 `000003_knowledge_base.up.sql` 为准：
+
+```sql
+CREATE TABLE knowledge_documents (
+    id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    doc_key      TEXT NOT NULL,
+    version      INT NOT NULL CHECK (version > 0),
+    title        TEXT NOT NULL,
+    service      TEXT NOT NULL,
+    doc_type     TEXT NOT NULL CHECK (doc_type IN ('runbook', 'postmortem', 'error_code', 'release_rule')),
+    access_scope TEXT NOT NULL CHECK (length(btrim(access_scope)) > 0),
+    status       TEXT NOT NULL CHECK (status IN ('active', 'deprecated')),
+    source       TEXT NOT NULL,
+    content_hash CHAR(64) NOT NULL CHECK (content_hash ~ '^[a-f0-9]{64}$'),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uk_knowledge_doc_version UNIQUE (doc_key, version)
+);
+CREATE UNIQUE INDEX uk_knowledge_doc_one_active ON knowledge_documents (doc_key) WHERE status = 'active';
+CREATE INDEX idx_knowledge_documents_filter ON knowledge_documents (service, access_scope, status);
+```
+
+### 4.8 `knowledge_chunks`（000003 知识章节分块表）
+
+```sql
+CREATE TABLE knowledge_chunks (
+    id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    document_id  BIGINT NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+    chunk_index  INT NOT NULL CHECK (chunk_index > 0),
+    section_path TEXT NOT NULL,
+    content      TEXT NOT NULL,
+    content_hash CHAR(64) NOT NULL CHECK (content_hash ~ '^[a-f0-9]{64}$'),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uk_knowledge_chunks_document_index UNIQUE (document_id, chunk_index)
+);
+```
+
+### 4.9 知识检索索引（000004）
+
+`000004_knowledge_trgm` 在 `public` schema 安装 `pg_trgm`（`IF NOT EXISTS`），并为 `knowledge_chunks.section_path` 与 `content` 建立 GIN trigram 索引：
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
+CREATE INDEX idx_knowledge_chunks_section_path_trgm
+    ON knowledge_chunks USING GIN (section_path public.gin_trgm_ops);
+CREATE INDEX idx_knowledge_chunks_content_trgm
+    ON knowledge_chunks USING GIN (content public.gin_trgm_ops);
+```
+
+降级只删除本迁移创建的两个索引，不删除共享扩展；检索语义见 6.17。
 
 ---
 
@@ -354,10 +429,13 @@ WHERE id = $2 AND status = 1 AND run_token = $3 AND lease_until > NOW();
 * `get_ticket` 返回快照前，必须将常见凭证键值和认证头值替换为 `[REDACTED]`；脱敏后的结果超过工具输出大小上限时整体拒绝，不得截取原始或部分脱敏内容。
 
 ### 6.2 内置只读工具（Tool Registry 白名单）
+
+当前实际装配分三条路径：默认 Worker 只注册 `get_ticket`、`query_service_metrics`、`get_runbook`（指标与手册来自内置 fixture）；场景/Eval 通过 `NewScenarioRegistry` 注册完整六工具并使用合成 `Scenario` 观测；`search_knowledge` 是独立授权辅助工具，默认 Worker 未装配。以下描述工具契约与场景调查能力，不表示默认 Worker 已注册全部六工具或知识工具。
+
 1. `get_ticket(ticket_id)`：读取当前任务固定的工单快照，ticket_id 只能是 job.ticket_id，强制归属校验。
 2. `query_service_metrics(service_name, window)`：返回目标服务的 QPS、P95/P99 延迟、5xx 错误率、资源水位。
    * **默认模式**：内置轻量可控的故障时序生成器/预设数据集（如 `gateway-api` 高 504、`inference-worker` 显存打满排队等场景），确保离线随时一键演示。
-   * **可选模式**：通过配置项切换为查询真实 Prometheus HTTP API（增强项，不阻塞 MVP）。报告明确标记 fixture/live，模拟数据不得冒充真实指标。
+   * **可选模式（规划/未实现）**：通过配置项切换为查询真实 Prometheus HTTP API（增强项，不阻塞 MVP，当前未接入）。报告明确标记 fixture/live，模拟数据不得冒充真实指标。
 3. `get_runbook(service_name)`：由服务白名单映射到内置手册；禁止任意文件路径、URL、PromQL，由服务端构造固定查询。
 4. `get_service_dependencies(service_name)`：返回任务授权范围内的直接下游服务；只读拓扑，结果必须过滤掉当前任务无权访问的服务。
 5. `query_service_logs(service_name, window, limit)`：返回指定时间窗口内的脱敏错误分组；窗口仅允许 `5m`、`15m`、`1h`，每次最多 20 组，缺省返回 10 组。数据源缺失或不可用要明确反馈为不可用，不能伪装成空结果。
@@ -527,6 +605,8 @@ Worker 只有在获得可信的用户知识 scope 授权来源后才能装配此
 
 所有接口均需 Header：`X-API-Key: <key>`（映射为 `ctx.UserID`）。所有单资源查询/修改必须校验 `user_id` 归属，无效密钥 401、越权资源统一 404、非法状态流转 409、限流 429，输入长度限制。PATCH 仅允许 OPEN → IN_PROGRESS → RESOLVED 或同状态重放。禁止删除，保留审计；limit 默认 20 最大 100，offset 非负，按 created_at DESC, id DESC 排序。
 
+`cmd/api` 当前实际注册 9 个核心业务接口（下表）以及辅助接口：`GET /healthz`（公开存活检查）、`GET /api/v1/whoami`（位于 `/api/v1` 鉴权与默认限流组内，返回当前 `user_id`）。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `POST` | `/api/v1/tickets` | 创建工单 |
@@ -555,7 +635,9 @@ Worker 只有在获得可信的用户知识 scope 授权来源后才能装配此
 
 ---
 
-## 九、两周开发排期（严格按天推进）
+## 九、历史 v0.1 开发排期（初始两周计划，非当前约束）
+
+以下保留 v0.1 初始排期作为项目演进记录；当前能力、版本与阶段状态以本文档前述章节和 [ROADMAP.md](ROADMAP.md) 为准。
 
 * **Day 1–3**：初始化仓库、Docker Compose（PG + Redis + MQ）、`golang-migrate` 建 5 张表、完成鉴权与工单 CRUD + 分页。
 * **Day 4–6**：实现幂等提交 + Transactional Outbox + Publisher + RabbitMQ Consumer 原子抢占 + Redis 限流与缓存降级。
@@ -571,5 +653,5 @@ Worker 只有在获得可信的用户知识 scope 授权来源后才能装配此
 - 每阶段逐步实现与提交，先迁移、API，再异步任务，再 Agent；不一次生成全部模块。
 - 使用环境变量与 .env.example；真实 .env、API Key、Authorization Header、真实业务数据不得入库。端口默认绑定 localhost。
 - 每阶段执行测试；未验证明确标注；提交前 go test ./...、go test -race ./...、集成测试、go vet，条件允许运行 govulncheck。
-- 先修改规格再变更设计；不得新增技术栈。v0.1 仅支持单 Worker 进程（有限并发 Consumer、单 Publisher、单 Reaper），多实例不是验收目标。
+- 先修改规格再变更设计；不得新增技术栈。v0.1 历史基线仅支持单 Worker 进程（有限并发 Consumer、单 Publisher、单 Reaper）；自 v0.4 起 Worker 支持多实例并发与 Outbox 发布租约，多实例调度已纳入验收范围（但不代表已验证多主机或生产级部署）。
 - 进度不及预期时砍前端、实时 Prometheus 与非核心扩展，不砍归属校验、幂等、确认、恢复和测试。

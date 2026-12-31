@@ -2,6 +2,8 @@
 
 > 本文档用于快速建立全局心智模型、查阅关键设计决策（ADR）与定位源码。完整开发约束以 [docs/SPEC.md](SPEC.md) 为准；后续演进计划见 [docs/ROADMAP.md](ROADMAP.md)；动态交互演示请直接在浏览器打开 [docs/playground.html](playground.html)。
 
+> 当前实现基线为 `v0.4.0`；BUG-01～04 是 `v0.4.0` 之后的收尾修复，未创建新的 Git Tag。阶段 F 尚未开发。
+
 ---
 
 ## 1. 一刀切开：两层套在一起的系统
@@ -19,7 +21,7 @@
 type JobExecutor func(ctx context.Context, job repo.ClaimedJob) ([]byte, error)
 ```
 
-在 `cmd/worker/main.go` 中，两者才被真正组装起来：`JobConsumer` 抢占租约后调用 `c.exec(execCtx, claimed)`，而 `agentExecutor` 负责构造 `Registry`、`LLMClient`、`StepRecorder` 并运行 `agent.Loop.Run`。
+在 `cmd/worker/main.go` 中，两者才被真正组装起来：`JobConsumer` 抢占租约后调用 `c.exec(execCtx, claimed)`，而 `agentExecutor` 负责构造 `Registry`、`LLMClient`、`StepRecorder` 并运行 `agent.Loop.RunForJob`。v0.4 起同一 API/Worker 双进程架构支持启动多个 Worker 实例。
 
 ---
 
@@ -49,7 +51,7 @@ sequenceDiagram
 
     MQ-->>CON: Manual Ack 投递 {"job_id", "expected_attempt"}
     CON->>PG: ClaimJob (status=0 AND attempt=expected -> RUNNING, token, 60s租约)
-    CON->>CON: Agent Loop (总超时 45s, 最多 10 次 LLM / 10 次 Tool)
+    CON->>CON: Agent Loop (总超时 45s, 最多 10 次 LLM / 10 次 Tool, 默认输出 2048 tokens)
     CON->>PG: 每步经租约栅栏写 job_steps / job_llm_calls (共享 event_seq)
     CON->>PG: CompleteJob (验 status=1 + token + lease>NOW -> SUCCEEDED)
     CON->>RD: 仅 RowsAffected=1 时 best-effort 写报告缓存 (TTL 1h)
@@ -88,10 +90,22 @@ stateDiagram-v2
 | Lease Reaper 轮询 | `15s` | `internal/service/lease_reaper.go` | 平衡恢复及时性与 PG 扫表开销（走 `idx_jobs_status_lease`） |
 | 可重试延迟 | `5s` / `30s` | `internal/service/job_consumer.go` / `lease_reaper.go` | 给上游限流/抖动留恢复窗口，统一由 Outbox `available_at` 调度 |
 | 终态报告缓存 TTL | `1h` | `internal/cache/redis.go` | `SUCCEEDED` 报告不可变，适合长 TTL Cache-Aside |
+| 默认输出 Token 预算 | `2048` | `internal/agent/loop.go` | Worker、Eval Agent 与 Fixed Workflow 共用默认来源，避免运行时与实验预算漂移；显式正数可覆盖 |
 
 ---
 
-## 4. 关键设计决策（ADR 精要）
+## 4. 运行入口、观测来源与能力边界
+
+| 路径 | 入口 | 工具 / 观测数据 | 能力与边界 |
+|---|---|---|---|
+| 默认 Worker | `cmd/worker` | 核心 3 工具：`get_ticket`、`query_service_metrics`、`get_runbook`；指标/手册来自内置 fixture；LLM 支持默认 `mock` 与已实现的 `openai` 客户端 | 使用真实 PostgreSQL、RabbitMQ 与异步任务链路；默认 DemoMock 仍走历史五字段报告；未装配完整 6 工具场景调查与 `search_knowledge` |
+| Scenario / Eval | `cmd/eval`、`internal/agent` scenario 测试入口 | `NewScenarioRegistry` 注册 6 个只读工具；观测来自合成 `Scenario`；固定参考时间与 2 跳 `TaskScope` 授权 | 支持 fixed 固定六步基线与动态 Agent；默认 `mock` 仅验证评测程序流程，不代表真实模型质量；真实模型需显式配置 `LLM_*` 与费用风险 |
+| 知识库 / `search_knowledge` | `cmd/ingest`、`internal/repo/knowledge.go`、`internal/agent/knowledge_tool.go` | 版本化 Markdown 文档与章节分块、`pg_trgm` 检索、授权过滤与 `knowledge_chunk` 辅助事实 | 独立 PostgreSQL 集成验收覆盖入库/版本/授权检索/工具；默认 Worker 缺少可信用户知识 `access_scope` 来源，保持 fail-closed 不装配；不从工单服务名或模型参数推导 scope |
+| Bench | `cmd/bench` | 生产 `OutboxPublisher` / `JobConsumer` 核心实现 + 固定 `200ms` 模拟执行器；真实 PostgreSQL 隔离 schema 与 RabbitMQ 独立队列 | 单个 Go 进程内创建 1/2/4 组逻辑 Worker 协程并共享连接池；不调用 Agent Loop/外部 LLM；不代表多主机、多 OS 进程或真实模型吞吐 |
+
+---
+
+## 5. 关键设计决策（ADR 精要）
 
 1. **为什么不用“先 SELECT 再 INSERT”做幂等？**
    并发下两个相同 `Idempotency-Key` 会同时查到不存在并冲突。改用 `ON CONFLICT (user_id, idempotency_key) DO NOTHING RETURNING id` 由数据库唯一索引仲裁；且**必须先抢插再检查工单是否 `RESOLVED`**，这样工单关闭后，原请求的幂等重放依然能成功返回已有任务。
@@ -109,14 +123,35 @@ stateDiagram-v2
    读操作和普通工单 CRUD 成本低，Redis 挂了回源 PG / 切单机有界 `MemoryLimiter(10_000)` 以**保可用**；`POST /diagnose` 会触发高成本大模型调用，Redis 挂了失去全局配额保护，必须 **fail-closed 返回 `503` 保成本**。且查报告永远先经 PG `GetStatusByID` 验归属，绝不让缓存绕过越权防护。
 6. **Agent 报告校验与人工确认的能力边界是什么？**
    需要区分四件独立的事：
-   - **结构与事实校验（`parseDiagnosisReport` + `FactIndex`）**：校验 JSON 合法性、拒绝未知字段与尾部垃圾、校验字段类型与必填项、`evidence[].step_no` 必须指向成功执行的步骤且 `fact_id` 经 `(job_id, attempt_no, step_no, fact_id)` 四元组回填原值，禁止编造/跨步/失败步骤证据；v0.2 协议还校验 `diagnosis_status`（`SUPPORTED`/`SUSPECTED`/`INCONCLUSIVE`/`NO_ANOMALY`）与观测证据的匹配关系，但**无法替代人工复核业务处置决策**。
+   - **结构与事实校验（`parseDiagnosisReport` + `FactIndex` + `observationGapTracker`）**：校验 JSON 合法性、拒绝未知字段与尾部垃圾、校验字段类型与必填项、`evidence[].step_no` 必须指向成功执行的步骤且 `fact_id` 经 `(job_id, attempt_no, step_no, fact_id)` 四元组回填原值，禁止编造/跨步/失败步骤证据；v0.2 协议还校验 `diagnosis_status`（`SUPPORTED`/`SUSPECTED`/`INCONCLUSIVE`/`NO_ANOMALY`）与观测证据的匹配关系，并落实第 9、10 条的观测缺口与事实引用严格规则；但**无法替代人工复核业务处置决策**。
    - **`needs_human_confirmation` 字段**：解码层使用 `*bool` 强制要求模型显式返回布尔值（缺省或 `null` 均拒收），显式保留 `true`/`false`。
    - **工单业务分离**：诊断任务 `SUCCEEDED` 不会自动关闭工单，最终仍需用户人工核实后通过 `PATCH /api/v1/tickets/:id` 置为 `RESOLVED`。
    - **重试预算上限**：`MaxLLMCalls=10` / `MaxToolCalls=10` 是**单次 attempt** 的计数预算（满工具预算时以 `Tools: nil` 收敛一次）；若触发可重试错误最多执行 3 次 attempt，实际还受单轮 `45s` 执行超时与错误路径约束。
 
+7. **为什么 Worker、Eval Agent 与 Fixed Workflow 要共用默认输出 Token 预算（BUG-01）？**
+   - 三处入口曾分别硬编码 `1024` 或依赖 `NewLoop` 默认值，导致默认 Agent 使用 `1024` 而 Fixed Workflow 使用 `2048`，运行时行为与 Fixed/Agent 对照预算不一致。
+   - 现在 `internal/agent/loop.go` 的 `defaultMaxTokens = 2048` 是唯一默认来源；Worker 与 Eval Agent 通过非正数参数复用 `NewLoop` 默认回退，Fixed Workflow 使用同一默认常量；显式正数预算仍可作为自定义/测试覆盖。
+   - 该调整只统一默认来源，不改变工具/模型调用次数、超时或租约；历史 C6 归档不等同于统一预算后的重新评测结果。
+
+8. **评测报告的可信度边界是什么（BUG-02）？**
+   - C6 四份归档 JSON 的顶层与逐次调用模型均为 `deepseek-flash`；历史 R2 中 Fixed 使用默认 `2048`，而 Agent 入口仍显式传入 `1024`，两组预算并不一致。
+   - 历史 C6 仅包含 15 个合成案例（`dev` 10 + `holdout` 5），`finish_reason=length` 消失与指标变化不能被单独归因于 Token 上限调整；详细统计、局限性见 [c6-eval-report.md](c6-eval-report.md)。
+   - 当前文档不宣称已完成统一预算、新 Prompt 或新证据协议下的真实模型复测。
+
+9. **为什么 NO_ANOMALY 需要未恢复观测缺口追踪（BUG-03）？**
+   - `internal/agent/observation_gap.go` 的 `observationGapTracker` 在每次 `RunForJob` / `RunFixedWorkflowForJob` 内独立创建，只保存在内存中，不跨 Job/Attempt 共享，不写入数据库、审计或模型消息。
+   - 查询身份为工具名 + 规范化 JSON 参数（对象键顺序与空白不影响）。实际观测查询失败（超时、`ErrToolDataUnavailable`、执行错误、无效输出、事实提取/附加失败）形成缺口；同一查询后续合法成功仅解除自身缺口；其他服务/窗口/工具成功不能清除原失败；合法空结果属于成功；重复调用拦截不创建也不清除缺口；未授权/非法参数请求不视为实际观测查询。
+   - `NO_ANOMALY` 必须同时具备当前观测事实且不存在未恢复缺口；该机制只能防止已知未恢复查询失败被忽略，不能证明模型调查了所有潜在故障。
+
+10. **v0.2 事实引用严格校验如何工作（BUG-04）？**
+   - `FactIndex` 在 `job/attempt/step/fact` 四元组之外维护成功步骤事实状态：`FactStepNotRegistered`、`FactStepNoFacts`、`FactStepHasFacts`；失败步骤、作用域错误、非法或重复 Fact ID 不登记，已成功步骤不可被后续登记覆盖。Fact ID 规范形式为 `s<stepNo>_f<positiveOrdinal>`，同一批先完整校验再统一写入。
+   - v0.2 报告引用已登记有 Facts 的步骤必须使用有效 `fact_id`；只有 `FactStepNoFacts` 的成功步骤允许 `step_no + 非空 detail` 兼容；索引为空、作用域不匹配、未登记或异常状态必须拒绝，不降级为自由文本。
+   - 每条 evidence 独立校验，任意非法证据导致整份报告拒绝；程序从索引回填原始 `Fact` 并生成 `detail`，模型提供的 `detail` 不生效；模型提交 `fact` 对象继续拒绝；旧五字段报告保持既有兼容规则。
+   - **能力边界**：可验证程序登记的事实引用与证据一致性，不能证明模型对事实的解释一定正确，不能直接证明真实根因与事实之间存在因果关系，也不能宣称完全消除模型幻觉。
+
 ---
 
-## 5. 源码快速导航与对应验证测试
+## 6. 源码快速导航与对应验证测试
 
 | 想理解的机制 | 核心源码位置 | 对应自动化测试 |
 |---|---|---|
@@ -129,7 +164,8 @@ stateDiagram-v2
 | 6 个只读工具与 `TaskScope` 授权 | `internal/agent/tools.go`, `internal/agent/tools_v2.go`, `internal/scenario/scope.go` | `go test -v ./internal/agent ./internal/scenario` |
 | 知识库分块、版本回滚与授权检索 | `internal/knowledge/chunker.go`, `internal/repo/knowledge.go`, `internal/agent/knowledge_tool.go` | `TestSearchKnowledgeToolUsesRepositoryAuthorizationAndVersionFilters` |
 | LLM 协议、上下文预算与事实索引 | `internal/agent/openai.go`, `internal/agent/context_budget.go`, `internal/agent/facts.go` | `go test -v ./internal/agent -run 'TestOpenAI\|TestTrimMessages\|TestFact'` |
-| Agent Loop 与 v0.2 报告校验 | `internal/agent/loop.go` | `go test -v ./internal/agent -run TestLoopRun` |
+| Agent Loop、总预算与 v0.2 报告校验 | `internal/agent/loop.go`, `internal/agent/facts.go` | `go test -v ./internal/agent -run 'TestLoopRun\|TestDefaultOutputTokenBudget\|TestV2'` |
+| 观测缺口与 NO_ANOMALY 边界 | `internal/agent/observation_gap.go`, `internal/agent/observation_gap_test.go` | `go test -v ./internal/agent -run 'TestNoAnomaly\|TestObservationGap\|TestFixedWorkflow.*ObservationGap'` |
 | 离线评测与多实例压测 | `internal/eval/scorer.go`, `cmd/eval/main.go`, `cmd/bench/main.go` | `go test -v ./internal/eval ./cmd/bench` |
 | 跨用户 404 越权防护 | `internal/repo/ticket.go`, `internal/service/job.go` | `TestAcceptance_CrossUserAccessDenied` |
 

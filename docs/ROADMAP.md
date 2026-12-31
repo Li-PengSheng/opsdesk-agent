@@ -1,6 +1,6 @@
 # OpsDesk 后续开发计划
 
-> **下一步 · F1（演示与最终交付）**　阶段 A（v0.1.1）、阶段 B（多场景动态调查）、阶段 C（事实引用/协议/上下文/追踪/15 例评测）、阶段 D（版本化知识库与授权检索）与阶段 E（多实例 SKIP LOCKED 发布抢占、故障注入、优雅停机与 1/2/4 Worker 压测）均已完成验收。接下来可按需推进 **阶段 F（真实视图与发布材料）** 或直接打 `v0.4.0` 收官。
+> **下一步 · F1（真实任务工作台与演示交付）**　当前项目实现基线为 `v0.4.0`（已有 Tag `v0.1.1` / `v0.2.0` / `v0.4.0`；BUG-01～04 为之后的收尾修复，未创建新 Tag）。阶段 A 核心加固与 A1～A5、阶段 B（多场景动态调查）、阶段 C（事实引用/协议/上下文/追踪/15 例评测）、阶段 D（版本化知识库与授权检索）与阶段 E（多实例 SKIP LOCKED 发布抢占、故障注入、优雅停机与 1/2/4 逻辑 Worker 压测）历史验收已完成；A6 尚有 `govulncheck` 与两分钟演示录像未完成，分别合并至 F3/F2。阶段 F 尚未开发，后续可按需推进 F1～F3。
 
 ## 打开项目先看这里
 
@@ -10,12 +10,14 @@
 
 | 现在仓库里有什么 | 还有什么做不到 | 去哪一步解决 |
 | --- | --- | --- |
-| 有工单、异步任务、步骤和报告接口，已有 Mock 及真实模型客户端 | 还要核实失败步骤引用、审计脱敏和真实模型行为 | A1～A6 |
-| 离线演示根据服务名选固定数据和结论 | 同一服务发生不同故障时，需要依据数据改变调查路径 | B1～B5 |
-| 能看到调用过哪些工具 | 还需验证某个数值来自哪次查询，比较两版诊断效果 | C1～C6 |
-| 按服务取内置排障手册 | 还需从多份文档中找出适用版本和章节 | D1～D4 |
-| 有单 Worker 的抢占、重试与恢复逻辑 | 还需证明多进程竞争、崩溃时不会丢任务或覆盖结果 | E1～E5 |
-| 有教学模拟页面 | 还需从真实任务 ID 读取时间线与报告 | F1～F3 |
+| 当前已具备（以 v0.4.0 为基线） | 现存边界 | 后续对应工作 |
+| --- | --- | --- |
+| 工单/任务/Outbox/租约/多实例并发、Mock 与真实模型客户端、审计脱敏、失败步骤与 v0.2 报告校验 | 未完成多主机或生产级部署验证；外部模型不保证 Exactly Once；BUG-01～04 收尾修复后的统一预算/新 Prompt/新证据协议尚未真实模型复测 | F1/F2/F3 展示与交付准备；按需补充复测 |
+| Agent Runtime 已实现默认 Worker 3 工具与 Scenario/Eval 6 工具；`search_knowledge` 独立授权工具 | 默认 Worker 未装配完整 6 工具场景调查与 `search_knowledge`；缺少可信用户知识 scope 授权来源 | F1 真实工作台与证据追溯；知识 scope 接入留待后续授权模型 |
+| 15 例离线评测与 C6 历史报告（归档模型 `deepseek-flash`） | 样本仅 15 个合成案例、holdout 仅 5 例；历史 R2 Fixed/Agent 预算不一致，不能用新协议/新预算结果替代 | 后续按需真实模型复测，不表述为线上准确率 |
+| 版本化知识库入库、`pg_trgm` 检索、`search_knowledge` 工具及独立 PostgreSQL 集成验收 | 默认 Worker 未接线，不能称为默认端到端知识检索；`knowledge_chunk` 仅辅助资料 | F3 交付说明与后续授权接线 |
+| E1～E4 真实 PostgreSQL/RabbitMQ 故障与并发验收；E5 单进程内 1/2/4 组逻辑 Worker 调度压测 | E5 为同进程协程、固定 200ms 模拟执行器，不代表真实 LLM 推理吞吐或多主机扩展 | 按需扩展真实环境验证 |
+| 教学模拟页面 | 尚无真实任务工作台、时间线/报告/证据追溯页面，也无两分钟演示录像与最终发布材料 | F1/F2/F3 |
 
 **怎么判断做完？** 每次只选一个编号。先用失败例子说明缺口，再做最小改动，最后跑正常、异常和回归用例。只有观察到下文对应的预期结果并在文末记录复现方法，才能打勾。写完但没测记“待验证”，环境缺失记“阻塞”，有意不做的选项记“跳过＋理由”。实验未提升也可完成，前提是对照公平、结果可复现。
 
@@ -71,13 +73,13 @@
 | A5 | 保存一条真实模型发起请求、Go 执行工具、模型收到结果并返回报告的脱敏记录，再核对异常场景 | 只有 Mock 记录，或真实模型直接回答而未调用工具 |
 | A6 | 从 README 在隔离环境复现创建工单、发起诊断、查看步骤和报告、人工关闭 | 只有界面截图，缺少可复现步骤或验收结果 |
 
-**现有验证入口**（在仓库根目录执行）：`make check` 包含普通测试、竞态测试和 vet。`make acceptance` 会启动依赖并执行数据库迁移，使用隔离测试配置。`make integration` 需先启动 PostgreSQL，当前只对初始迁移做 SQL 验证，不能代替后续新增迁移的升级与回滚测试。
+**现有验证入口**（在仓库根目录执行）：`make check` 包含普通测试、竞态测试和 vet。`make acceptance` 会启动依赖并执行数据库迁移，使用隔离测试配置运行带 `-race` 的验收测试。`make integration` 在已启动的 PostgreSQL 中于独立事务 schema 回放 `000001`～`000005` 五份迁移及对应降级脚本，检查 8 张表、关键列与完整回滚。
 
 - [x] **A2 解析字段**。仅在模型输入解码层用 `*bool` 区分缺失、null、false、true。前两者拒绝，后两者保留显式值，对外仍为 bool。维持五字段报告及缺失 evidence 归一为 [] 的行为。工单关闭始终由人工发起。
 - [x] **A3 审计脱敏**。检查 [工具实现](../internal/agent/tools.go)、Loop 和 [审计写入](../internal/repo/job_step.go)。合法输入只留规范化白名单字段，非法输入只留错误类别和大小，不截取原文。对未知工具名、快照、输出、日志和外部错误检查长度及敏感字段。用合成标记验证数据库、日志和 API 不泄露原文，保留原有错误反馈和预算语义。
 - [x] **A4 任务范围**。指标和手册工具从可信任务快照绑定当前服务，拒绝查询另一个全局白名单服务。分别测允许、拒绝、未知服务，确认拒绝发生在读取数据之前。B 阶段再扩展依赖范围。
 - [x] **A5 真实模型**。先跑一次真实工具调用，再覆盖正常、过载、超时、证据不足及不可信工单。分别记录模型模式与工具来源，真实模型加模拟指标仍标 fixture。记录日期、模型、配置、脱敏步骤和失败原因。未运行或受阻的场景单列。
-- [ ] **A6 交付**（测试与文档已验收；待补 `govulncheck` 与两分钟演示录像）。在隔离测试环境运行 `make check`、`make acceptance`，按规格补充集成测试，条件允许时跑 govulncheck。核对幂等冲突、重复及旧消息、超时重试、租约恢复、跨用户访问、MQ/Redis 故障六类验收。保存当前版本号、Prompt 和工具定义作为基线。更新 README，录制两分钟演示，开始投递。
+- [ ] **A6 交付**（测试与文档已部分验收；`govulncheck` 与两分钟演示录像尚未完成，剩余事项合并至 F3/F2 执行；在真实完成前不勾选 A6）。在隔离测试环境运行 `make check`、`make acceptance`，按规格补充集成测试，条件允许时跑 govulncheck。核对幂等冲突、重复及旧消息、超时重试、租约恢复、跨用户访问、MQ/Redis 故障六类验收。保存当前版本号、Prompt 和工具定义作为基线。更新 README，录制两分钟演示，开始投递。
 
 ## B · v0.2 多场景调查
 
@@ -118,7 +120,7 @@
 | 固定流程 | case-003 | 6 | 3.651s | 成功 | 目前无法确定根因，指标与日志缺失（更快、工具调用更少） | 1, 4, 5, 6 |
 | 自主 Loop | case-003 | 10 | 5.229s | 成功 | 现有观测不足以区分具体根因，需人工进一步确认 | 1, 3, 7, 9, 10 |
 
-历史基线来源：[v0.1.1-gateway-api.json](../testdata/baselines/v0.1.1-gateway-api.json)。它使用旧版三工具与 DemoMock，时长未采集，且不是三个 B1 场景各自的结果；不可和本轮 A/B 样本混算。
+历史基线来源：[v0.1.1-gateway-api.json](../testdata/baselines/v0.1.1-gateway-api.json)。它使用旧版三工具与 DemoMock，时长未采集，且不是三个 B1 场景各自的结果；不可和 B5 的固定流程/自主 Loop A/B 样本混算。
 
 ## C · v0.2 可信报告、追踪与评测
 
@@ -211,9 +213,9 @@ D2 集成检索实测（9 条查询；正例 8 条）：
 
 **最终自测**：请一位未读源码的人按 README 跑一个样例。他能说出系统查了什么、依据在哪一步、哪些仍待人工确认。若必须打开数据库才能解释报告，先完善证据定位。
 
-- [ ] **F1 真实视图**。保留 [Playground](playground.html) 教学模式并标明模拟数据。C4 后可先接入一条真实任务，最终只做一个三栏视图。左栏提交工单及显示状态，中栏按 attempt 展示模型与工具时间线，右栏展示报告。点击证据定位对应步骤和事实。先用 HTTP 轮询，评测对比表读取脱敏静态 JSON。
-- [ ] **F2 演示录像**。两分钟演示依次展示同一工单的两条调查路径、点击回溯证据、证据不足时如何收敛及一次恢复记录。展示模型模式和数据来源，禁止展示真实密钥或私人信息。
-- [ ] **F3 发布材料**。交付时同步架构图、启动说明、测试命令、实验报告、失败案例和简历。只引用可复现结果。时间紧先砍 SSE、真实 Prometheus 接入、向量融合与额外页面，保留权限、评测和可靠性验证。
+- [ ] **F1 真实任务工作台**。保留 [Playground](playground.html) 教学模式并标明模拟数据。可先接入一条真实任务，最终只做一个三栏视图：左栏提交工单及显示状态，中栏按 attempt 展示模型与工具时间线，右栏展示报告；点击证据定位对应步骤和事实。先用 HTTP 轮询，评测对比表读取脱敏静态 JSON。
+- [ ] **F2 演示录像**。承接 A6 未完成的两分钟演示录像：依次展示同一工单的两条调查路径、点击回溯证据、证据不足时如何收敛及一次恢复记录。展示模型模式和数据来源，禁止展示真实密钥或私人信息。
+- [ ] **F3 发布材料与最终交付**。交付时运行最终测试与 `govulncheck`（承接 A6 未完成项），同步架构图、启动说明、测试命令、实验报告、失败案例、文档和简历；只引用可复现结果。时间紧先砍 SSE、真实 Prometheus 接入、向量融合与额外页面，保留权限、评测和可靠性验证。
 
 **暂缓**：当前短时只读任务优先保留任务级恢复。只有长任务、昂贵重跑或人工暂停需求明确后再评估 Checkpoint。MCP 等出现跨系统复用需求再考虑。本轮不做多 Agent、自动修复、微服务拆分和 Kubernetes。
 
@@ -258,5 +260,7 @@ D2 集成检索实测（9 条查询；正例 8 条）：
 | 2026-12-27 | E2（实现完成，集成实测待环境） | 新增 Outbox `PUBLISHING` 状态、短事务 `SKIP LOCKED` 批量租约抢占、UUID v4 令牌栅栏和 fenced 成功/退避更新；Publisher 在事务外发送，降级迁移会将遗留租约复位为 `PENDING` | `make check`、`go test -tags=integration -run '^$' ./internal/acceptance`、`git diff --check` 通过 | `TestAcceptance_OutboxPublishLeaseAndTokenFence` 尚未连 PostgreSQL/RabbitMQ 实测：环境缺少 `POSTGRES_PASSWORD`；补齐本地集成环境后运行 E1/E2 race acceptance 与 `make integration`，通过前不勾选 E2 |
 | 2026-12-27 | E3 / E4（实现与验收用例已编写，集成实测待环境） | 新增发送前退出租约接管、确认后 DB 未标 SENT 的重复投递幂等测试；JobConsumer 停机先 `basic.cancel` 停止 intake，默认 10 秒 drain，超时才取消 session 并让未 ACK 消息进入重投/租约恢复 | `make check`、`go test -tags=integration -run '^$' ./internal/acceptance`、`git diff --check` 通过；定向 race acceptance 在读取配置时因缺少 `POSTGRES_PASSWORD` 终止，未连接 PostgreSQL/RabbitMQ | E3/E4 两条真实故障恢复与两条停机路径仍待集成环境验证；补齐 `.env` 后运行相关 tagged race tests 和 `TestAcceptance_MQAndRedisFaultTolerance`，通过前不勾选 E3/E4 |
 | 2026-12-27 | E5（压测入口已实现，实测待环境） | 新增 `cmd/bench`，每次运行在隔离 PG schema 与独立队列中创建 synthetic jobs，复用多实例 Publisher/Consumer 和固定延迟执行器；JSON 报告包括机器/并发参数、终态计数、执行去重、吞吐和成功任务 P50/P95 | `go test ./cmd/bench`、`make check` 与 integration-tag acceptance 编译通过；实际 bench 因环境缺少 `POSTGRES_PASSWORD` 尚未运行 | 分别执行 `-workers=1/2/4` 的真实 PG + RabbitMQ 压测，把原始脱敏 JSON 和解释写入 E5 报告；E1～E5 未全部真实验收前不宣称阶段 E 收官 |
-| 2026-12-27 | D4 & E1～E5 真实验收收官 | 在本地 Docker Compose（PG 18.7 / Redis 8.2 / RabbitMQ 4.4.2）完成迁移 000001～000005 回放、`search_knowledge` 仓库集成验收、E1～E4 多实例/故障注入/优雅停机 `-race` 验收，以及 E5 1/2/4 Worker（60 任务、200ms 延迟）真实压测并归档 [e5-benchmark-report.md](e5-benchmark-report.md)；同步更新 `README.md` 与 `docs/ARCHITECTURE.md` 至 v0.4.0 | `make integration`、`make check`、`make acceptance`（全量 `-race`）全通过；E5 吞吐 `9.36 -> 17.81 -> 31.42 jobs/s`，`0` 失败、`0` 重复有效执行 | 阶段 D 与阶段 E（v0.4.0）收官；阶段 F（F1 真实数据只读展示页、F2 演示录像与 `govulncheck`）暂缓，按需推进 |
+| 2026-12-27 | D4 & E1～E5 真实验收收官 | 在本地 Docker Compose（PG 18.7 / Redis 8.2 / RabbitMQ 4.4.2）完成迁移 000001～000005 回放、`search_knowledge` 仓库集成验收、E1～E4 多实例/故障注入/优雅停机 `-race` 验收，以及 E5 1/2/4 逻辑 Worker（60 任务、200ms 延迟）真实压测并归档 [e5-benchmark-report.md](e5-benchmark-report.md)；同步更新 `README.md` 与 `docs/ARCHITECTURE.md` 至 v0.4.0 | `make integration`、`make check`、`make acceptance`（全量 `-race`）全通过；E5 吞吐 `9.36 -> 17.81 -> 31.42 jobs/s`，`0` 失败、`0` 重复有效执行（仅限本次测试观察范围） | 阶段 D 与阶段 E（v0.4.0）收官；阶段 F（F1 真实任务工作台、F2 两分钟演示录像、F3 发布材料/最终测试与 `govulncheck`）暂缓，按需推进 |
 | 2026-12-31 | C6 报告勘误 / BUG-01 输出预算统一 | 独立复核四份 C6 归档 JSON 与提交 `09296f7`：归档模型为 `deepseek-flash`；历史 R2 Fixed 使用默认 2048 而 Agent 仍显式 1024，预算不一致，删除无充分证据的因果结论并补充 dev/holdout 分组统计与局限性。Worker 与 Eval Agent 改为复用 `NewLoop` 共享默认预算 2048，Fixed Workflow 使用同一默认来源；保留显式正数自定义预算。未修改任何历史评测 JSON，未调用真实模型。 | `go test ./internal/agent ./internal/eval ./cmd/eval ./cmd/worker -count=1`、`make check`（`go test ./...`、`go test -race ./...`、`go vet ./...`）、`git diff --check` 通过；`make integration` 因本地 `postgres` 服务未运行失败，`make acceptance` 未运行；`govulncheck` 未安装 | 统一输出预算后的真实模型评测尚未运行；本地 Docker Compose 服务启动后需复跑集成/验收测试 |
+| 2026-12-31 | BUG-01～04 收尾修复（已提交） | 提交 `364f1a9` 统一默认输出预算 2048（Worker/Eval Agent/Fixed 共用 `NewLoop` 默认来源）；`42ac9b8` 修正 C6 归档模型、历史预算、统计与证据边界；`5de3bbc` 增加 `observationGapTracker`，阻止未恢复观测失败被 `NO_ANOMALY` 忽略；`ad444bf` 收紧 `FactIndex` 三态与 v0.2 `fact_id` 校验，拒绝非法/重复/部分登记。 | 各修复轮次已通过对应的 `go test`、`go test -race`、`make check` 与 `git diff --check`（详见上方各轮记录与修复测试）；本轮文档整理未重新运行集成/acceptance，也未使用新预算、新 Prompt 或新证据协议重新运行真实模型评测 | 历史评测 JSON 未修改；后续阶段 F 与按需真实模型复测，不将历史 C6 结果视为新协议复测结果 |
+| 2026-12-31 | BUG-05 文档一致性校正（待 Code Review） | 校正 SPEC 版本元数据/版本基线、8 张业务表与 000002～000005 增量迁移说明、API 辅助接口与运行路径；同步 README/ARCHITECTURE 的默认 Worker 3 工具、Scenario/Eval 6 工具、知识工具独立 fail-closed 与 Bench 单进程边界；ARCHITECTURE 补充 BUG-01～04 设计说明；ROADMAP 更新现状表、A6 尾项合并 F2/F3 与 F 阶段职责；E5 修正进程模型、隔离说明、派生加速/扩展效率、范围声明与候选瓶颈解释；C6 修正泄露措辞与第五节标题。 | `git status --short`、`git diff --stat`、`git diff --check` 通过；已检查允许修改文档中的相对链接（全部存在）与关键词上下文；文档任务未重新运行 Go 测试、集成/acceptance 或真实模型实验 | 待 Code Review；历史实验 JSON、Go 代码与阶段 F 功能未修改 |
