@@ -1,5 +1,10 @@
 package scenario
 
+import (
+	"sort"
+	"strings"
+)
+
 // ToolKind identifies one read-only data category used to evaluate task scope.
 type ToolKind string
 
@@ -85,6 +90,35 @@ func BuildTaskScope(
 		scope.allowedSet[service] = struct{}{}
 	}
 	return scope
+}
+
+// BuildScenarioTaskScope builds the runtime authorization scope for one loaded scenario:
+// the configured ticket root service plus reachable topology services up to two hops.
+// Shared data stores remain restricted to metrics and runbook tools.
+func BuildScenarioTaskScope(sc Scenario) TaskScope {
+	serviceSet := make(map[string]struct{})
+	for serviceName, dependencies := range sc.Topology {
+		serviceSet[serviceName] = struct{}{}
+		for _, dependency := range dependencies {
+			serviceSet[dependency] = struct{}{}
+		}
+	}
+	services := make([]string, 0, len(serviceSet))
+	policies := make(map[string][]ToolKind)
+	for serviceName := range serviceSet {
+		services = append(services, serviceName)
+		if isSharedDataStore(serviceName) {
+			policies[serviceName] = []ToolKind{ToolMetrics, ToolRunbook}
+		}
+	}
+	sort.Strings(services)
+	return BuildTaskScope(sc.Topology, sc.Ticket.ServiceName, services, 2, policies)
+}
+
+func isSharedDataStore(serviceName string) bool {
+	name := strings.ToLower(serviceName)
+	return strings.Contains(name, "postgres") || strings.Contains(name, "mysql") ||
+		strings.Contains(name, "redis") || strings.Contains(name, "database") || strings.HasSuffix(name, "-db")
 }
 
 // CanAccess reports whether service is in this task's reachable authorized set and

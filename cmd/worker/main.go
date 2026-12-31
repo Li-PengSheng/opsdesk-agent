@@ -15,7 +15,9 @@ import (
 	"opsdesk-agent/internal/config"
 	"opsdesk-agent/internal/db"
 	"opsdesk-agent/internal/repo"
+	"opsdesk-agent/internal/scenario"
 	"opsdesk-agent/internal/service"
+	"opsdesk-agent/internal/worker"
 )
 
 func main() {
@@ -35,6 +37,17 @@ func run() error {
 	}
 	if err := cfg.ValidateLLM(); err != nil {
 		return err
+	}
+	if err := cfg.ValidateObservation(); err != nil {
+		return err
+	}
+	var scenarioConfig *scenario.Scenario
+	if cfg.ObservationMode == config.ObservationModeScenario {
+		loaded, err := worker.LoadScenario(cfg.ScenarioID)
+		if err != nil {
+			return err
+		}
+		scenarioConfig = &loaded
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -65,62 +78,25 @@ func run() error {
 		openAIClient = agent.NewOpenAIClient(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, nil)
 	}
 
-	agentExecutor := func(ctx context.Context, job repo.ClaimedJob) ([]byte, error) {
-		serviceName, err := agent.ServiceNameFromTicketSnapshot(job.TicketSnapshot)
-		if err != nil {
-			return nil, err
-		}
-		registry := agent.NewRegistry(
-			agent.NewGetTicketTool(job.TicketID, job.TicketSnapshot),
-			agent.NewQueryServiceMetricsTool(serviceName),
-			agent.NewGetRunbookTool(serviceName),
-		)
-
-		var llm agent.LLMClient
+	llmFactory := func(ticketID int64) (agent.LLMClient, error) {
 		switch cfg.LLMMode {
 		case "mock":
 			// Demo clients bind to one ticket, so each claimed job gets a fresh instance.
-			llm = agent.NewDemoMockLLMClient(job.TicketID)
+			return agent.NewDemoMockLLMClient(ticketID), nil
 		case "openai":
-			llm = openAIClient
+			return openAIClient, nil
 		default:
 			return nil, errors.New("unsupported LLM_MODE")
 		}
-
-		recorder := func(recordCtx context.Context, rec agent.StepRecord) error {
-			return jobStepRepo.InsertStepFenced(recordCtx, job.ID, job.RunToken, repo.JobStep{
-				AttemptNo:  rec.AttemptNo,
-				StepNo:     rec.StepNo,
-				EventSeq:   rec.EventSeq,
-				ToolName:   rec.ToolName,
-				InputJSON:  append([]byte(nil), rec.InputJSON...),
-				OutputJSON: append([]byte(nil), rec.OutputJSON...),
-				Status:     rec.Status,
-				DurationMS: rec.DurationMS,
-			})
-		}
-
-		loop, err := newWorkerLoop(llm, registry, recorder)
-		if err != nil {
-			return nil, err
-		}
-		loop.SetLLMCallRecorder(func(recordCtx context.Context, rec agent.LLMCallRecord) error {
-			return jobLLMCallRepo.InsertCallFenced(recordCtx, job.ID, job.RunToken, repo.JobLLMCall{
-				AttemptNo: rec.AttemptNo, CallNo: rec.CallNo, EventSeq: rec.EventSeq,
-				Model: rec.Model, PromptVersion: rec.PromptVersion, DurationMS: rec.DurationMS,
-				PromptTokens: rec.PromptTokens, CompletionTokens: rec.CompletionTokens,
-				FinishReason: rec.FinishReason, ErrorCategory: rec.ErrorCategory,
-			})
-		})
-		return loop.RunForJob(ctx, job.ID, job.TicketID, job.Attempt)
 	}
+	executor := worker.NewExecutor(jobStepRepo, jobLLMCallRepo, scenarioConfig, llmFactory)
 
 	jobConsumer := service.NewJobConsumer(
 		jobRepo,
 		mqURL,
 		cfg.MQQueue,
 		2,
-		agentExecutor,
+		executor.Execute,
 		reportCache,
 	)
 	if err := jobConsumer.SetDrainTimeout(10 * time.Second); err != nil {
@@ -159,11 +135,4 @@ func run() error {
 		}
 	}
 	return nil
-}
-
-// newWorkerLoop builds the worker Agent Loop with NewLoop's shared default output
-// token budget. The non-positive argument is intentional: a literal here would
-// override the shared default and drift from Eval Agent and Fixed Workflow.
-func newWorkerLoop(llm agent.LLMClient, registry *agent.Registry, recorder agent.StepRecorder) (*agent.Loop, error) {
-	return agent.NewLoop(llm, registry, recorder, 0)
 }

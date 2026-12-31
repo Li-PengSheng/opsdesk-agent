@@ -9,6 +9,13 @@ import (
 	"strings"
 )
 
+const (
+	// ObservationModeFixture is the default Worker mode using the built-in fixture tools.
+	ObservationModeFixture = "fixture"
+	// ObservationModeScenario uses one server-configured synthetic scenario for Worker tool observations.
+	ObservationModeScenario = "scenario"
+)
+
 // Config holds process settings loaded from the environment. Password fields are
 // excluded from JSON serialization to avoid exposing credentials.
 type Config struct {
@@ -27,6 +34,8 @@ type Config struct {
 	LLMBaseURL                    string `json:"llm_base_url"`
 	LLMAPIKey                     string `json:"-"`
 	LLMModel                      string `json:"llm_model"`
+	ObservationMode               string `json:"observation_mode"`
+	ScenarioID                    string `json:"scenario_id"`
 	RedisAddr                     string `json:"redis_addr"`
 	RedisPassword                 string `json:"-"`
 	RateLimitDefaultPerMin        int    `json:"rate_limit_default_per_min"`
@@ -52,6 +61,8 @@ func Load() (Config, error) {
 	llmBaseURL := envOrDefault("LLM_BASE_URL", "")
 	llmAPIKey := envOrDefault("LLM_API_KEY", "")
 	llmModel := envOrDefault("LLM_MODEL", "")
+	observationMode := strings.TrimSpace(envOrDefault("OBSERVATION_MODE", ObservationModeFixture))
+	scenarioID := strings.TrimSpace(envOrDefault("SCENARIO_ID", ""))
 	redisAddr := envOrDefault("REDIS_ADDR", "127.0.0.1:6379")
 	redisPassword := envOrDefault("REDIS_PASSWORD", "")
 	rateLimitDefaultPerMin, err := intEnvOrDefault("RATE_LIMIT_DEFAULT_PER_MIN", 60)
@@ -87,6 +98,8 @@ func Load() (Config, error) {
 		LLMBaseURL:                    llmBaseURL,
 		LLMAPIKey:                     llmAPIKey,
 		LLMModel:                      llmModel,
+		ObservationMode:               observationMode,
+		ScenarioID:                    scenarioID,
 		RedisAddr:                     redisAddr,
 		RedisPassword:                 redisPassword,
 		RateLimitDefaultPerMin:        rateLimitDefaultPerMin,
@@ -134,6 +147,22 @@ func envOrDefault(envName, defaultValue string) string {
 		return defaultValue
 	}
 	return val
+}
+
+// ValidateObservation checks worker observation configuration without silently
+// falling back to fixture mode when scenario mode is requested.
+func (c Config) ValidateObservation() error {
+	switch c.ObservationMode {
+	case ObservationModeFixture:
+		return nil
+	case ObservationModeScenario:
+		if strings.TrimSpace(c.ScenarioID) == "" {
+			return errors.New("missing SCENARIO_ID for scenario observation mode")
+		}
+		return nil
+	default:
+		return errors.New("unsupported OBSERVATION_MODE")
+	}
 }
 
 // ValidateMQ 在实际启动 MQ worker/publisher 的进程中调用，

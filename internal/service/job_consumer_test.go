@@ -10,6 +10,7 @@ import (
 
 	"opsdesk-agent/internal/agent"
 	"opsdesk-agent/internal/repo"
+	"opsdesk-agent/internal/worker"
 )
 
 func TestJobConsumerDrainTimeoutConfiguration(t *testing.T) {
@@ -54,6 +55,11 @@ func TestSafeExecutionErrorMessageHidesExternalDetails(t *testing.T) {
 			name: "unknown external error becomes generic",
 			err:  errors.New("provider error includes " + marker),
 			want: "diagnosis execution failed",
+		},
+		{
+			name: "scenario root mismatch stays safe and specific",
+			err:  fmt.Errorf("%w: internal detail", worker.ErrScenarioRootMismatch),
+			want: "scenario does not match ticket service",
 		},
 	}
 

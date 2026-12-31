@@ -98,7 +98,7 @@ stateDiagram-v2
 
 | 路径 | 入口 | 工具 / 观测数据 | 能力与边界 |
 |---|---|---|---|
-| 默认 Worker | `cmd/worker` | 核心 3 工具：`get_ticket`、`query_service_metrics`、`get_runbook`；指标/手册来自内置 fixture；LLM 支持默认 `mock` 与已实现的 `openai` 客户端 | 使用真实 PostgreSQL、RabbitMQ 与异步任务链路；默认 DemoMock 生成合法 v0.2 报告，按相关工具事实引用证据，关键观测不足时返回 `INCONCLUSIVE`；未装配完整 6 工具场景调查与 `search_knowledge` |
+| 默认 Worker | `cmd/worker` | 默认 `OBSERVATION_MODE=fixture` 使用 3 个内置 fixture 工具；`OBSERVATION_MODE=scenario` + `SCENARIO_ID` 启动时加载 `testdata/scenarios` 下固定场景并使用同一 `NewScenarioRegistry` 六工具；LLM 支持默认 `mock` 与 `openai` | 使用真实 PostgreSQL、RabbitMQ 与异步任务链路；scenario 模式要求真实工单服务与场景根服务一致，按场景 TaskScope 授权且不读取评测答案；DemoMock 仍只调用三工具最小脚本，完整六工具链路由真实模型/脚本化 Mock 验证；`search_knowledge` 仍未装配 |
 | Scenario / Eval | `cmd/eval`、`internal/agent` scenario 测试入口 | `NewScenarioRegistry` 注册 6 个只读工具；观测来自合成 `Scenario`；固定参考时间与 2 跳 `TaskScope` 授权 | 支持 fixed 固定六步基线与动态 Agent；默认 `mock` 仅验证评测程序流程，不代表真实模型质量；真实模型需显式配置 `LLM_*` 与费用风险 |
 | 知识库 / `search_knowledge` | `cmd/ingest`、`internal/repo/knowledge.go`、`internal/agent/knowledge_tool.go` | 版本化 Markdown 文档与章节分块、`pg_trgm` 检索、授权过滤与 `knowledge_chunk` 辅助事实 | 独立 PostgreSQL 集成验收覆盖入库/版本/授权检索/工具；默认 Worker 缺少可信用户知识 `access_scope` 来源，保持 fail-closed 不装配；不从工单服务名或模型参数推导 scope |
 | Bench | `cmd/bench` | 生产 `OutboxPublisher` / `JobConsumer` 核心实现 + 固定 `200ms` 模拟执行器；真实 PostgreSQL 隔离 schema 与 RabbitMQ 独立队列 | 单个 Go 进程内创建 1/2/4 组逻辑 Worker 协程并共享连接池；不调用 Agent Loop/外部 LLM；不代表多主机、多 OS 进程或真实模型吞吐 |
@@ -157,6 +157,11 @@ stateDiagram-v2
 12. **API 如何优雅停机？**
    - `cmd/api` 使用标准库 `http.Server` 托管 Gin，固定 `ReadHeaderTimeout/ReadTimeout/WriteTimeout/IdleTimeout`；同步 `net.Listen` 使端口占用立即报错，`SIGINT/SIGTERM` 触发 `Shutdown`（独立 10s 宽限期）；正常 `Shutdown` 完成保证在途请求结束后释放连接池与 Redis。超时后 `Close` 只强制关闭连接并让 `Serve` 返回，不等待也不保证所有 Handler goroutine 已结束；`http.ErrServerClosed` 按正常关闭处理。
 
+13. **Worker 如何在保持默认 fixture 的前提下支持六工具场景演示？**
+   - `internal/worker.Executor` 提取自 `cmd/worker` 最小执行装配：fixture 模式复用原有三工具；scenario 模式加载服务端固定目录中的单个合法 `Scenario`，用共享 `scenario.BuildScenarioTaskScope` 构造两跳授权与共享存储工具策略，再调用 `agent.NewScenarioRegistry`。`cmd/eval` 复用同一 TaskScope 构造函数，Worker 不依赖 `internal/eval`。
+   - 每个真实 Job 使用 DB 中的 JobID/TicketID/TicketSnapshot/AttemptNo/run_token 执行，构造独立 TaskScope/Registry/FactIndex/步骤与观察状态；真实工单服务必须与场景根服务一致，否则作为不可重试安全失败结束，避免 fixture 回退或伪造成功。
+   - 场景工具构造器复制 map/slice，共享场景保持只读；Worker 只读运行观测结构，不接触评测答案文件，也不把场景 ID/路径写入模型消息。DemoMock 在 scenario 模式下仍只做三工具最小脚本，六工具完整验证通过脚本化 Mock 端到端验收与真实模型路径实现。
+
 ---
 
 ## 6. 源码快速导航与对应验证测试
@@ -177,6 +182,7 @@ stateDiagram-v2
 | Agent Loop、总预算与 v0.2 报告校验 | `internal/agent/loop.go`, `internal/agent/report.go`, `internal/agent/facts.go` | `go test -v ./internal/agent -run 'TestLoopRun\|TestDefaultOutputTokenBudget\|TestV2'` |
 | Agent/Fixed 共享步骤执行与审计 | `internal/agent/execution.go`, `internal/agent/fixed_workflow.go` | `go test -v ./internal/agent -run 'TestLoopRun\|TestRunFixedWorkflow'` |
 | 离线 DemoMock 与脚本化 Mock | `internal/agent/demo_mock.go`, `internal/agent/llm.go` | `go test -v ./internal/agent -run 'TestDemoMock\|TestLoopRun'` |
+| Worker 场景装配与端到端链路 | `internal/worker/executor.go`, `internal/scenario/scope.go`, `cmd/worker/main.go` | `TestAcceptance_WorkerScenarioHTTPEndToEnd`, `TestAcceptance_WorkerScenarioJobIsolationAndFixtureMode` |
 | 观测缺口与 NO_ANOMALY 边界 | `internal/agent/observation_gap.go`, `internal/agent/observation_gap_test.go` | `go test -v ./internal/agent -run 'TestNoAnomaly\|TestObservationGap\|TestFixedWorkflow.*ObservationGap'` |
 | 离线评测与多实例压测 | `internal/eval/scorer.go`, `cmd/eval/main.go`, `cmd/bench/main.go` | `go test -v ./internal/eval ./cmd/bench` |
 | 跨用户 404 越权防护 | `internal/repo/ticket.go`, `internal/service/job.go` | `TestAcceptance_CrossUserAccessDenied` |

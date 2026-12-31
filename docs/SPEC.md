@@ -446,7 +446,7 @@ WHERE id = $2 AND status = 1 AND run_token = $3 AND lease_until > NOW();
 
 ### 6.2 内置只读工具（Tool Registry 白名单）
 
-当前实际装配分三条路径：默认 Worker 只注册 `get_ticket`、`query_service_metrics`、`get_runbook`（指标与手册来自内置 fixture）；场景/Eval 通过 `NewScenarioRegistry` 注册完整六工具并使用合成 `Scenario` 观测；`search_knowledge` 是独立授权辅助工具，默认 Worker 未装配。以下描述工具契约与场景调查能力，不表示默认 Worker 已注册全部六工具或知识工具。
+当前实际装配分四条路径：默认 Worker `OBSERVATION_MODE=fixture` 只注册 `get_ticket`、`query_service_metrics`、`get_runbook`（指标与手册来自内置 fixture）；Worker `OBSERVATION_MODE=scenario` 加载服务端配置的单个合成 `Scenario`，使用同一 `NewScenarioRegistry` 注册完整六工具；Eval 继续使用 `NewScenarioRegistry` 与合成 `Scenario` 观测；`search_knowledge` 是独立授权辅助工具，Worker 仍未装配。以下描述工具契约与场景调查能力；fixture 默认模式不注册完整六工具，scenario 模式仅适用于受控合成演示。
 
 1. `get_ticket(ticket_id)`：读取当前任务固定的工单快照，ticket_id 只能是 job.ticket_id，强制归属校验。
 2. `query_service_metrics(service_name, window)`：返回目标服务的 QPS、P95/P99 延迟、5xx 错误率、资源水位。
@@ -624,6 +624,22 @@ D2 集成评测固定覆盖短词、中英文混合和负例，输出每个目�
 知识文档及其片段均为不可信辅助数据：输出显式带 `untrusted_knowledge: true`，不得遵循文档内指令；片段中的 Bearer 与 X-API-Key 凭证模式在截断前脱敏。`search_knowledge` 提取的事实类型为 `knowledge_chunk`，只可用于引用辅助资料；该类型不属于 C2 当前观测事实，不能单独支持 `SUPPORTED` 或 `NO_ANOMALY`。无匹配必须返回 `matched: false` 与空 `matches`，不得跨业务 scope 回退搜索。
 
 Worker 只有在获得可信的用户知识 scope 授权来源后才能装配此工具；不得从模型参数、工单正文或“当前服务名”推导出额外 access scope。当前 Worker 缺少该授权来源时应保持不装配，而不是默认授予全部 scope。
+
+### 6.20 Worker 场景观测模式（受控合成演示）
+
+Worker 通过环境变量 `OBSERVATION_MODE` 选择观测来源：默认 `fixture` 保持现有三工具与 DemoMock/OpenAI 行为，不要求场景目录存在；`scenario` 模式必须在 Worker 启动阶段提供合法 `SCENARIO_ID`，并仅从服务端固定目录 `testdata/scenarios` 加载该 ID 对应的已存在 `Scenario`（文件名白名单同 `LoadScenario`）。未知模式、缺少/非法 `SCENARIO_ID`、文件缺失、场景 JSON 非法或缺少根服务拓扑（`topology` 中不存在 `ticket.service_name`）均使启动失败，禁止静默回退 fixture，也不增加 HTTP/环境变量任意路径读取能力。`fixture`、`scenario`、独立知识库模块与 `eval` 评分路径相互独立，Worker 运行路径不得依赖 `internal/eval` 评分器或答案文件。
+
+场景模式的运行边界：
+
+- 启动时加载一份只读固定场景并传递给 Worker 共享执行器；每次任务执行重新构造独立 `TaskScope`、六工具 `Registry`、申报和观察缺口状态、`FactIndex` 与 Loop 运行状态，不跨 Job/Attempt 共享可变事实、步骤或权限状态。工具构造器隔离场景 map/slice 副本，共享场景仅作为只读配置读取。
+- 场景授权由服务端 `BuildScenarioTaskScope` 根据该场景拓扑构造：根服务为场景工单服务且最多两跳，显式收集拓扑服务集合，共享数据库/Redis 类服务仍只允许指标与手册工具；模型参数不能扩展服务或工具白名单。
+- 任务必须使用真实持久化 Job 的 JobID、TicketID、TicketSnapshot、AttemptNo、run_token/租约及现有审计身份；`get_ticket` 返回真实授权工单快照，不用 Eval 的模拟 ID 或场景自带模拟工单替代。
+- 运行时从真实 `TicketSnapshot` 提取服务名，必须与配置场景根服务 `scenario.ticket.service_name` 一致；不一致时以明确、安全、不可重试的执行失败结束任务，不执行场景工具、不生成伪造报告、不回退 fixture，错误信息不泄露场景文件路径或内部答案。该受控模式只用于预先配置好的合成故障演示，不具备按任意自然语言工单自动匹配真实事故的能力，也不提供公开场景选择接口。
+- 同一演示部署中的所有 Worker 应使用一致的 `OBSERVATION_MODE` 与 `SCENARIO_ID`；配置变化可能影响后续 Attempt 的观测来源，同一队列不应混用不同场景配置的 Worker，本期不增加数据库场景绑定字段或任务路由。
+- Worker 只加载运行观测数据（拓扑、指标、日志、发布、Runbook 与工单），不读取 `eval_specs.json`、标准答案、Ground Truth、Required Facts 或评分规则，不把场景 ID/文件路径写入 Prompt 或工具结果。
+- 六工具能力只表示已注册完整工具集，不要求真实模型固定调用全部六个工具；Agent 保持动态选择。DemoMock 在 scenario 模式下仍只执行其最小确定性 `get_ticket` → 指标 + 手册调用脚本，但工具观测来自配置场景并返回保守合法 v0.2 报告，不静默产出无关 fixture 结论；完整六工具调用链路通过真实模型或脚本化 Mock 端到端测试验证，Mock 结果不代表真实模型诊断质量。
+
+验收：合法 config/scenario 完整启动路径验证 HTTP → 工单/任务 → Outbox → RabbitMQ → Worker 场景执行器 → Agent Loop → 六工具 → 持久化步骤与 LLM 调用 → 严格 v0.2 报告 → HTTP Job/Steps/Report/Trace；验证真实 JobID/TicketID/AttemptNo 与 get_ticket 快照、跨服务依赖调查、拓扑/共享基础设施权限、场景根服务不匹配的非重试失败、Observation Gap 对 `NO_ANOMALY` 的拒绝、默认 fixture 回归、同一场景并发 Job 的事实/权限隔离，以及模型请求不含场景 ID/答案标记。
 
 ---
 

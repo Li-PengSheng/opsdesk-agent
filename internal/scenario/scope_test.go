@@ -154,3 +154,31 @@ func TestBuildTaskScopeFailsClosedForNegativeHopsAndCopiesInputs(t *testing.T) {
 		t.Errorf("negative maxHops allowed services = %v, want none", got)
 	}
 }
+
+func TestBuildScenarioTaskScopeKeepsTwoHopsAndRestrictsSharedDataStores(t *testing.T) {
+	sc := Scenario{
+		Ticket: Ticket{ServiceName: "gateway-api"},
+		Topology: map[string][]string{
+			"gateway-api":   {"order-service"},
+			"order-service": {"postgres"},
+			"postgres":      {},
+			"unreachable":   {},
+		},
+	}
+	scope := BuildScenarioTaskScope(sc)
+	if got, want := scope.AllowedServicesForTool(ToolMetrics), []string{"gateway-api", "order-service", "postgres"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("metrics services = %v, want %v", got, want)
+	}
+	if got, want := scope.AllowedServicesForTool(ToolLogs), []string{"gateway-api", "order-service"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("log services = %v, want shared postgres restricted; %v", got, want)
+	}
+	if got, want := scope.AllowedServicesForTool(ToolRunbook), []string{"gateway-api", "order-service", "postgres"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("runbook services = %v, want %v", got, want)
+	}
+	if got, want := scope.AllowedServicesForTool(ToolDeployments), []string{"gateway-api", "order-service"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("deployment services = %v, want shared postgres restricted; %v", got, want)
+	}
+	if scope.CanAccess("unreachable", ToolMetrics) {
+		t.Fatal("unreachable service must not be authorized")
+	}
+}

@@ -14,7 +14,7 @@
 
 | 路径 | 入口 | 工具 / 数据来源 | 关键依赖 | 说明 |
 |---|---|---|---|---|
-| 默认 Worker | `cmd/worker` | 核心 3 工具（`get_ticket`、`query_service_metrics`、`get_runbook`）；指标与手册为内置 fixture；LLM 支持默认 `mock` 与已实现的 `openai` 客户端 | 真实 PostgreSQL、RabbitMQ；API/Redis 构成完整服务链路 | 使用真实异步任务链路；默认 DemoMock 生成合法 v0.2 报告并引用真实工具 `fact_id`；未装配完整 6 工具场景调查或 `search_knowledge` |
+| 默认 Worker | `cmd/worker` | 默认 `fixture` 模式注册核心 3 工具（`get_ticket`、`query_service_metrics`、`get_runbook`）；可选 `scenario` 模式加载服务端固定合成场景并注册完整 6 工具；LLM 支持 `mock` 与 `openai` | 真实 PostgreSQL、RabbitMQ；API/Redis 构成完整服务链路 | 真实异步任务链路；fixture 下 DemoMock 生成合法 v0.2 报告；scenario 下仅用于受控合成演示且要求工单根服务与场景一致，不读取评测答案；仍需人工验证模型结论，`search_knowledge` 未装配 |
 | Scenario / Eval | `cmd/eval`、`internal/agent` 的 scenario 测试入口 | 通过 `NewScenarioRegistry` 注册 6 个只读工具；观测来自合成 `Scenario`；真实模型可选用 `-llm=openai`，默认 `mock` 只返回固定通用报告 | 评测本身不要求 PostgreSQL/RabbitMQ；真实模型需配置 `LLM_*` | 运行 fixed baseline 与动态 Agent；多服务拓扑受 `TaskScope` 授权约束；`mock` 只验证跑分链路，不代表模型质量 |
 | 知识库 / `search_knowledge` | `cmd/ingest`、`internal/repo/knowledge.go`、`internal/agent/knowledge_tool.go` 及 PostgreSQL 集成测试 | 版本化 Markdown 文档与章节分块；`pg_trgm` 检索与授权过滤；`knowledge_chunk` 辅助事实 | PostgreSQL（集成验收需要 `pg_trgm`） | 独立入库/检索/工具验收已完成；默认 Worker 缺少可信用户知识 scope 来源，保持 fail-closed 不装配 |
 | Bench | `cmd/bench` | 生产 `OutboxPublisher` / `JobConsumer` 核心实现 + 固定 `200ms` 模拟执行器 | 真实 PostgreSQL 隔离 schema 与 RabbitMQ 独立队列 | 单个 Go 进程内创建多组逻辑 Worker 协程并共享连接池；不调用 Agent Loop/真实 LLM，不代表多主机或多 OS 进程生产部署 |
@@ -30,7 +30,7 @@
   - Job Consumer：有限 prefetch、manual ack、基于 `status + attempt` 的原子抢占、45s 执行超时与 60s 租约、`run_token + lease_until` 栅栏回写、可重试 LLM 错误延迟重试（5s / 30s）；停机时先 `basic.cancel` 停止接新并等待在途任务优雅收敛（默认 10s），超时后取消会话并交由 MQ 重投或租约恢复接管。
   - Lease Reaper：每 15s 扫描过期租约任务，条件重置并补发 Outbox，达到上限标记 `FAILED`；多实例并发扫描下每轮仅产生一次有效恢复。
 - **Go 原生 Agent Runtime 与只读工具（v0.2）**：
-  - **工具集合与装配边界**：实现核心 3 工具（`get_ticket`、`query_service_metrics`、`get_runbook`）+ 场景调查 3 工具（`get_service_dependencies`、`query_service_logs`、`get_recent_deployments`），基于 `TaskScope` 实现“用户授权 ∩ 2 跳可达依赖 + 工具级策略”前置拦截（共享数据库仅允许聚合指标与手册）。默认 Worker 只注册核心 3 工具；完整 6 工具由 Scenario/Eval 的 `NewScenarioRegistry` 装配，`search_knowledge` 为独立授权辅助工具（未装配到默认 Worker）。
+  - **工具集合与装配边界**：实现核心 3 工具（`get_ticket`、`query_service_metrics`、`get_runbook`）+ 场景调查 3 工具（`get_service_dependencies`、`query_service_logs`、`get_recent_deployments`），基于 `TaskScope` 实现“用户授权 ∩ 2 跳可达依赖 + 工具级策略”前置拦截（共享数据库仅允许聚合指标与手册）。Worker 默认 `fixture` 模式只注册核心 3 工具；`OBSERVATION_MODE=scenario` + `SCENARIO_ID` 时 Worker 启动加载固定合成场景并使用 `NewScenarioRegistry` 注册完整 6 工具，Eval 复用同一场景授权构造；`search_knowledge` 为独立授权辅助工具，仍未装配到 Worker。
   - **预算、重复保护与上下文工程**：每轮最多 10 次工具调用、10 次模型请求、单次 LLM 15s / Tool 5s 超时、满工具预算收敛；默认输出 Token 预算为 `2048`，Worker、Eval Agent 与 Fixed Workflow 共用同一默认来源（显式正数仍可覆盖）；拦截相同工具与规范化参数重复调用（超时保留 1 次有界重试）；日志聚合去重 + `16 KiB` 输入预算裁剪（保 `facts` 与 `tool_call_id` 配对完整）。
   - **结构化事实引用与 v0.2 报告协议**：成功工具输出自动提取 `facts` 并绑定 `job/attempt/step/fact_id` 四元组回填原值；v0.2 引用有 Facts 的步骤必须提交有效 `fact_id`，索引异常不降级为自由文本兼容；支持 `report_version`、`diagnosis_status`（`SUPPORTED` / `SUSPECTED` / `INCONCLUSIVE` / `NO_ANOMALY`）与 `cause_code`；`NO_ANOMALY` 还要求不存在未恢复的当前观测查询失败。新生成报告统一强制 v0.2，不再接受旧五字段降级；历史已存储的五字段报告仍原样可读，历史终态报告不可变。
   - **全链路轻量追踪与脱敏审计**：`job_steps` + `job_llm_calls` 均经租约栅栏写入，按共享 `event_seq` 重建模型与工具交替时间线；合法输入规范化、非法输入脱敏记录类别与字节数、未知工具名归一为 `unknown_tool`、工单与日志凭证自动脱敏。
@@ -663,6 +663,21 @@ LLM_MODEL=<model-name>
 ```
 
 </details>
+
+### 切换 Worker 场景观测模式（可选，受控合成演示）
+
+默认 `OBSERVATION_MODE=fixture` 保持当前三工具与 DemoMock/OpenAI 行为，不需要场景文件。要在真实异步任务链中演示已有六工具合成场景，在本地 `.env` 或启动 Worker 的 Shell 中设置：
+
+```dotenv
+OBSERVATION_MODE=scenario
+SCENARIO_ID=case-001
+# 模型仍可选 mock 或已配置的 openai；Mock 仅验证链路，不代表真实模型诊断质量
+```
+
+- Worker 启动时只从服务端固定目录 `testdata/scenarios` 加载 `case-001.json` 等合法场景；非法模式、缺少/非法 `SCENARIO_ID`、文件缺失、场景数据非法或场景拓扑缺少根服务都会直接启动失败，不会静默回退 fixture。HTTP API 与场景参数不允许指定文件路径。
+- 场景模式使用真实 Job 的 JobID、TicketID、TicketSnapshot 与 AttemptNo；真实工单快照的 `service_name` 必须等于配置场景的根服务（现有场景为 `gateway-api`），不一致时任务以安全、不可重试错误失败，不执行场景工具、不生成报告。该模式仅用于预先配置好的合成故障演示，不会根据任意自然语言工单自动匹配真实事故，也不新增场景管理 API。
+- 同一部署队列中的所有 Worker 应使用一致的 `OBSERVATION_MODE` 与 `SCENARIO_ID`；运行中改配置可能影响后续 Attempt 的观测来源。每个任务仍独立创建作用域、事实索引、步骤与审计状态，不跨 Job 共享可变状态；Worker 只读取运行观测，不接触 `eval_specs.json`、标准答案或评分规则。
+- 六工具注册不等于要求模型固定调用全部六个工具；Agent 仍按观测动态选择，真实模型可选用现有 `LLM_MODE=openai` 配置。`LLM_MODE=mock` 的 DemoMock 在 scenario 模式下仍只执行最小的 `get_ticket` → 指标 + 手册脚本，只消费场景工具返回并输出保守 v0.2 报告；完整六工具链路通过真实模型或脚本化 Mock 验收验证。`search_knowledge` 知识库仍为独立辅助模块，未接入 Worker。
 
 ## 常见问题与排错
 

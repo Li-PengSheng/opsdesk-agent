@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strings"
 	"time"
 
@@ -176,7 +175,7 @@ func executeCase(mode string, client agent.LLMClient, model string, observation 
 	if err != nil {
 		return eval.CaseRunOutcome{}, nil, nil, err, 0
 	}
-	scope := buildScenarioScope(observation)
+	scope := scenario.BuildScenarioTaskScope(observation)
 	registry := agent.NewScenarioRegistry(1, ticketSnapshot, scope, observation)
 	ctx, cancel := context.WithTimeout(context.Background(), evalTimeout)
 	defer cancel()
@@ -286,32 +285,6 @@ func (mockEvaluationLLM) Chat(_ context.Context, _ agent.ChatRequest) (agent.Cha
 		return agent.ChatResponse{}, errors.New("encode mock evaluation report")
 	}
 	return agent.ChatResponse{Content: string(encoded), Model: "static-inconclusive-mock", FinishReason: "stop"}, nil
-}
-
-func buildScenarioScope(observation scenario.Scenario) scenario.TaskScope {
-	serviceSet := make(map[string]struct{})
-	for serviceName, dependencies := range observation.Topology {
-		serviceSet[serviceName] = struct{}{}
-		for _, dependency := range dependencies {
-			serviceSet[dependency] = struct{}{}
-		}
-	}
-	services := make([]string, 0, len(serviceSet))
-	policies := make(map[string][]scenario.ToolKind)
-	for serviceName := range serviceSet {
-		services = append(services, serviceName)
-		if isSharedDataStore(serviceName) {
-			policies[serviceName] = []scenario.ToolKind{scenario.ToolMetrics, scenario.ToolRunbook}
-		}
-	}
-	sort.Strings(services)
-	return scenario.BuildTaskScope(observation.Topology, observation.Ticket.ServiceName, services, 2, policies)
-}
-
-func isSharedDataStore(serviceName string) bool {
-	name := strings.ToLower(serviceName)
-	return strings.Contains(name, "postgres") || strings.Contains(name, "mysql") ||
-		strings.Contains(name, "redis") || strings.Contains(name, "database") || strings.HasSuffix(name, "-db")
 }
 
 func aggregateTokens(records []agent.LLMCallRecord) (*int, *int, bool) {

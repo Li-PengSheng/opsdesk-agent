@@ -172,3 +172,48 @@ func TestRabbitMQURL_EscapesPassword(t *testing.T) {
 		t.Errorf("unexpected RabbitMQ URL components: scheme=%q host=%q port=%q path=%q", parsed.Scheme, parsed.Hostname(), parsed.Port(), parsed.Path)
 	}
 }
+
+func TestObservationModeDefaultsAndValidation(t *testing.T) {
+	t.Setenv("POSTGRES_PASSWORD", "test-postgres-password")
+	t.Setenv("OBSERVATION_MODE", "")
+	t.Setenv("SCENARIO_ID", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.ObservationMode != ObservationModeFixture || cfg.ScenarioID != "" {
+		t.Fatalf("observation defaults = mode %q id %q", cfg.ObservationMode, cfg.ScenarioID)
+	}
+	if err := cfg.ValidateObservation(); err != nil {
+		t.Fatalf("fixture ValidateObservation() error = %v", err)
+	}
+
+	t.Setenv("OBSERVATION_MODE", ObservationModeScenario)
+	t.Setenv("SCENARIO_ID", "case-001")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() scenario error = %v", err)
+	}
+	if cfg.ObservationMode != ObservationModeScenario || cfg.ScenarioID != "case-001" {
+		t.Fatalf("scenario config = mode %q id %q", cfg.ObservationMode, cfg.ScenarioID)
+	}
+	if err := cfg.ValidateObservation(); err != nil {
+		t.Fatalf("scenario ValidateObservation() error = %v", err)
+	}
+
+	tests := []struct {
+		name string
+		cfg  Config
+	}{
+		{name: "unknown mode", cfg: Config{ObservationMode: "other"}},
+		{name: "missing scenario id", cfg: Config{ObservationMode: ObservationModeScenario}},
+		{name: "blank scenario id", cfg: Config{ObservationMode: ObservationModeScenario, ScenarioID: "   "}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.cfg.ValidateObservation(); err == nil {
+				t.Fatal("ValidateObservation() error = nil, want failure")
+			}
+		})
+	}
+}

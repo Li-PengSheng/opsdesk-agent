@@ -15,6 +15,7 @@ import (
 	"opsdesk-agent/internal/cache"
 	"opsdesk-agent/internal/mq"
 	"opsdesk-agent/internal/repo"
+	"opsdesk-agent/internal/worker"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/rabbitmq/amqp091-go"
@@ -298,6 +299,8 @@ func safeExecutionErrorMessage(err error) string {
 		return "LLM call budget exceeded"
 	case errors.Is(err, agent.ErrInvalidLoopConfig):
 		return "invalid agent loop configuration"
+	case errors.Is(err, worker.ErrScenarioRootMismatch):
+		return "scenario does not match ticket service"
 	case errors.Is(err, repo.ErrJobLeaseLost):
 		return "job lease lost"
 	case errors.Is(err, context.DeadlineExceeded):
