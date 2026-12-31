@@ -1,4 +1,4 @@
-.PHONY: init env up down migrate rollback seed ingest api worker check integration acceptance package
+.PHONY: init env up down migrate rollback seed ingest api worker web-dev web-check check integration acceptance package
 GO ?= go
 
 init: up
@@ -31,13 +31,19 @@ api:
 worker:
 	@set -a; . ./.env && $(GO) run ./cmd/worker
 
+web-dev:
+	cd web && npm run dev
+
+web-check:
+	cd web && npm ci && npm run lint && npm run build
+
 acceptance: up migrate
 	@set -a; . ./.env && $(GO) test -tags=integration -race -count=1 -v ./internal/acceptance
 
 check:
-	$(GO) test ./...
-	$(GO) test -race ./...
-	$(GO) vet ./...
+	$(GO) test ./cmd/... ./internal/...
+	$(GO) test -race ./cmd/... ./internal/...
+	$(GO) vet ./cmd/... ./internal/...
 
 integration:
 	cat db/migrations/000001_init.up.sql db/migrations/000002_job_llm_calls.up.sql db/migrations/000003_knowledge_base.up.sql db/migrations/000004_knowledge_trgm.up.sql db/migrations/000005_outbox_claiming.up.sql db/migrations_test.sql \

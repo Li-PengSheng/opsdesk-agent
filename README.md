@@ -2,7 +2,7 @@
 
 OpsDesk 是一个用 Go 编写的工单与异步故障诊断项目：用户通过 HTTP 提交运维工单，服务端将诊断任务写入 PostgreSQL 与 Transactional Outbox，经 RabbitMQ 投递给 Worker；Worker 中的只读 Agent 在受控范围内调用查询工具，记录每一步审计与模型调用，并生成带 `fact_id` 证据引用的严格 v0.2 JSON 报告与时间线。当前工具数据来自合成观测（内置 fixture 或服务端配置的场景），支持离线 Mock 与 OpenAI 兼容模型，不连接真实生产监控。
 
-- [任务工作台](docs/workbench.html) 可直接打开查看合成示例。要提交或查询实际任务，从仓库根目录启动 API 和 Worker，访问 [本地工作台](http://127.0.0.1:8080/workbench)，点击「连接 API」并输入本地用户密钥。切换观测模式前先停止原 Worker，避免混用队列。
+- React 诊断工作台位于 `web/`：先启动 API 和 Worker，再在 `web/` 运行 `npm ci && npm run dev`，打开 http://127.0.0.1:5173，输入本地测试用户 API Key 即可在浏览器中创建工单、提交诊断、查看 Trace 并点击报告证据回到对应事实。切换观测模式前先停止原 Worker，避免混用队列。
 - 开发规格：[docs/SPEC.md](docs/SPEC.md)
 - 架构与设计决策：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 后续计划与历史记录：[docs/ROADMAP.md](docs/ROADMAP.md)
@@ -12,7 +12,7 @@ OpsDesk 是一个用 Go 编写的工单与异步故障诊断项目：用户通�
 
 ```mermaid
 flowchart LR
-    U[Client / curl] -->|X-API-Key| API[cmd/api HTTP API]
+    U[React Web / curl] -->|X-API-Key| API[cmd/api HTTP API]
     API -->|用户/工单/任务/Outbox| PG[(PostgreSQL 18.7)]
     API --> RD[(Redis 限流/报告缓存)]
     PG -->|SKIP LOCKED 认领 Outbox| PUB[OutboxPublisher]
@@ -60,7 +60,17 @@ set -a; . ./.env; set +a
 OBSERVATION_MODE=fixture LLM_MODE=mock go run ./cmd/worker
 ```
 
-终端 C 提交一条最小工单并查询报告（不会自动关闭工单）：
+终端 C 启动 React 前端（Vite 将 `/api` 与 `/healthz` 代理到 `http://127.0.0.1:8080`；首次需 `npm ci`）：
+
+```sh
+cd web
+npm ci
+npm run dev
+```
+
+浏览器打开 http://127.0.0.1:5173 ，点击「连接 API Key」并输入 `.env` 中的 `SEED_API_KEY_ALICE` 或 `SEED_API_KEY_BOB`。密钥仅保存在当前页面内存，刷新后需重新输入；页面 URL 中的工单/任务 ID 会在重新连接后通过真实 API 恢复。
+
+也可以继续用 curl 提交一条最小工单并查询报告（不会自动关闭工单）：
 
 ```sh
 set -a; . ./.env; set +a
@@ -82,7 +92,7 @@ curl -sS "$BASE/api/v1/jobs/$JOB_ID/report" -H "X-API-Key: $SEED_API_KEY_ALICE" 
   | jq '{report_version, diagnosis_status, cause_code, evidence}'
 ```
 
-可用 `GET /api/v1/jobs/$JOB_ID/steps` 与 `/trace` 查看工具审计与共享 `event_seq` 时间线。需要人工确认后，才通过 `PATCH /api/v1/tickets/$TICKET_ID` 发送 `{"status":2}` 关闭工单。
+可用 `GET /api/v1/jobs/$JOB_ID/steps` 与 `/trace` 查看工具审计与共享 `event_seq` 时间线；`GET /api/v1/tickets/$TICKET_ID/jobs` 按创建时间倒序查询该工单的历史诊断任务（支持 `limit`/`offset`，只返回安全投影字段）。需要人工确认后，才通过 `PATCH /api/v1/tickets/$TICKET_ID` 发送 `{"status":2}` 关闭工单。
 
 ## 完整六工具调查演示
 
@@ -90,14 +100,16 @@ curl -sS "$BASE/api/v1/jobs/$JOB_ID/report" -H "X-API-Key: $SEED_API_KEY_ALICE" 
 
 ```sh
 set -a; . ./.env; set +a
-OBSERVATION_MODE=scenario SCENARIO_ID=case-001 LLM_MODE=mock go run ./cmd/worker
+OBSERVATION_MODE=scenario SCENARIO_ID=case-001 LLM_MODE=scripted go run ./cmd/worker
 ```
 
-此时提交 `service_name="gateway-api"` 的真实工单即可走场景模式。约束与边界：
+此时在前端或 curl 提交 `service_name="gateway-api"` 的真实工单即可走场景模式。`LLM_MODE=scripted` 是明确的本地脚本化演示模式（模型名记为 `scripted-scenario-demo`，前端标注为「脚本化演示」），只支持 `case-001`，不调用真实付费模型，也必须配置 `OBSERVATION_MODE=scenario` 与 `SCENARIO_ID=case-001`，不兼容配置会在 Worker 启动时失败。它复用真实 Agent Loop、六工具 Registry、FactIndex、StepRecorder/LLMCallRecorder 与租约栅栏，按真实工具结果动态选择报告证据；关键观测缺失时保守输出 `INCONCLUSIVE`。它不代表真实 AI 自主诊断效果。
+
+约束与边界：
 
 - 场景只从服务端固定目录 `testdata/scenarios` 加载单一配置 ID；非法/缺失配置会启动失败，不会回退 fixture；工单根服务不匹配时任务以安全、不可重试错误失败。
 - Worker 仍使用真实 JobID、TicketID、TicketSnapshot、AttemptNo 与租约身份；每次任务创建独立 `TaskScope`、六工具 Registry、事实索引与审计状态，不暴露评测答案。
-- `LLM_MODE=mock` 的 DemoMock 只执行最小的 `get_ticket → 指标 + 手册` 三工具脚本；六工具注册不等于真实模型固定调用全部工具，Agent 仍按观测动态选择。真实模型可选用现有 `LLM_MODE=openai` 配置，但当前版本没有重新验证真实模型效果；完整六工具链路通过脚本化模型端到端验收验证。
+- 原有 `LLM_MODE=mock`（DemoMock 只执行最小的 `get_ticket → 指标 + 手册` 三工具脚本）与 `LLM_MODE=openai` 保持兼容；当前版本没有重新验证真实模型效果，完整六工具链路由脚本化模式与端到端验收验证。
 
 完整六工具异步验收（真实 PostgreSQL + RabbitMQ + Redis，隔离 schema，脚本化模型）：
 
@@ -111,6 +123,8 @@ go test -tags=integration -race -count=1 \
 该验收中的 `case-001` 真实执行结果：8 个工具步骤、覆盖 6 种工具、9 次脚本化模型请求、17 个 Trace 事件。报告为 `SUPPORTED / pool_exhausted`，引用 `postgres` 的 `connection_pool_usage_percent=99%`（step 8，`s8_f1`）与 `order-service` 的日志错误组 `db connection pool wait timeout`（count 164，step 7，`s7_f1`），引用均可回溯到持久化步骤输出。该数值来自单个受控合成案例，不是生产事故数据，也不是模型准确率。
 
 ## 测试与实验
+
+前端本地检查在 `web/` 执行：`npm ci && npm run lint && npm run build`（TypeScript strict 类型检查 + Vite 构建 + ESLint）。后端检查仍为 `make check`、`make integration`、`make acceptance`。
 
 | 类别 | 结果 | 原始依据 | 版本/模式与限制 |
 |---|---|---|---|

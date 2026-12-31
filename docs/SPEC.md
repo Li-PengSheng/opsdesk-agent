@@ -12,7 +12,7 @@ updated: 2026-12-31
 # OpsDesk — AI 智能工单与异步故障诊断平台（v0.4.0 规格说明书）
 
 > [!info] 文档定位
-> 本文档是 **OpsDesk（仓库名：`opsdesk-agent`）** 的开发规格唯一事实来源（Single Source of Truth；既记录现行约束，也保留历史演进上下文）。具体实现与验收以源码、测试和实验归档为准；主体功能已冻结，Step 1～3 工程收口已完成，F2/F3 等展示与扩展事项暂缓（见 ROADMAP）。为演示已有任务链路，F1.1 通过公开 GET /workbench 提供单页静态工作台，默认展示明确标识的合成样例。连接模式仅使用同源现有鉴权 API，密钥仅驻留页面内存，按 attempt + step_no + fact_id 回溯证据。不改任务、权限与消息协议。
+> 本文档是 **OpsDesk（仓库名：`opsdesk-agent`）** 的开发规格唯一事实来源（Single Source of Truth；既记录现行约束，也保留历史演进上下文）。具体实现与验收以源码、测试和实验归档为准；主体功能已冻结，Step 1～3 工程收口已完成，Step 5 将旧静态工作台替换为 React + TypeScript + Vite + Tailwind CSS 前端工作台（见 6.21），并新增只读工单诊断历史接口与脚本化六工具演示模式（见 6.22）。连接仅使用现有 X-API-Key 鉴权，密钥只驻留页面内存；前端提供工单中心与诊断工作台，按最终成功 AttemptNo + step_no + fact_id 回溯证据。不改任务状态机、权限归属、消息协议与可靠性语义。
 > 无论是人类开发，还是交给 AI 编程助手（Cursor / Claude Code / Antigravity 等）辅助编码，**一律严格遵循本文档的选型、表结构、一致性契约与边界限制，禁止擅自扩展技术栈或过度设计。**
 
 ### 版本基线说明
@@ -66,7 +66,7 @@ updated: 2026-12-31
 * ❌ 不做多 Agent 协作、不引入 LangChain/LangGraph 等重型框架
 * ❌ 不做 RAG、向量数据库（pgvector 等）和复杂知识库（v0.3 仅引入 Markdown + PostgreSQL `pg_trgm` 关键词知识库，不引入向量数据库或重型 RAG 框架）
 * ❌ 不做 Kubernetes 部署、不拆微服务、不用 Kafka
-* ❌ 不做 RBAC 复杂权限系统、不做模型微调、不写复杂 Vue/React 前端（最后有余力再补极简静态 HTML）
+* ❌ 不做 RBAC 复杂权限系统、不做模型微调（历史 v0.1 曾计划只做极简静态 HTML；Step 5 已明确授权 React + TypeScript + Vite + Tailwind CSS 正式前端，见 6.21）
 * ❌ 不配 RabbitMQ 死信队列/延时插件（延时重试统一由 Outbox `available_at` 扫表完成）
 
 ---
@@ -126,6 +126,7 @@ opsdesk-agent/
 │   ├── eval/                     # 离线评分与汇总
 │   └── knowledge/                # Markdown frontmatter 解析与章节切分
 ├── testdata/                     # 场景、知识库、评测答案与历史归档
+├── web/                          # Step 5 React + TypeScript + Vite + Tailwind CSS 前端
 ├── docs/
 │   └── SPEC.md                   # 唯一正式规格（本文件）
 ├── docker-compose.yml
@@ -642,13 +643,45 @@ Worker 通过环境变量 `OBSERVATION_MODE` 选择观测来源：默认 `fixtur
 
 ---
 
+### 6.21 Step 5：工单诊断历史接口与 React 前端工作台
+
+**新增只读接口 `GET /api/v1/tickets/:id/jobs`**：
+- 沿用 `X-API-Key` 鉴权、用户归属约束与默认限流；工单不存在或属于其他用户统一返回 404。工单存在但无历史任务返回 `200` 空数组。
+- 查询参数 `limit` 默认 20、最大 100，`offset` 非负，非法值返回 400，语义与工单列表一致。结果按 `jobs.created_at DESC, id DESC` 稳定倒序，复用既有 `idx_jobs_ticket_time (ticket_id, created_at DESC)` 并通过 `ticket_id + user_id` 归属条件过滤，不新增表、列或迁移。
+- 响应数组元素只包含安全投影：`id`、`ticket_id`、`status`、`attempt`、`max_attempts`、`error_message`、`created_at`、`updated_at`；不返回 `run_token`、`lease_until`、`idempotency_key`、`request_hash`、`ticket_snapshot`、`result` 或内部错误堆栈。前端不得在工单列表逐行拉取该接口，只在打开工单详情/历史或进入工作台时按需请求。
+
+**前端工程与运行方式**：
+- 仓库根目录 `web/` 使用 React 19、TypeScript（strict）、Vite、Tailwind CSS、React Router、Lucide React、原生 Fetch 与 npm；依赖版本以 `package.json` / `package-lock.json` 为准。不引入 Redux/Zustand、Axios、React Query、Next.js、组件库、ECharts、WebSocket、GraphQL、重型动画库或新后端基础设施。
+- Vite dev server 将 `/api` 与 `/healthz` 代理到 `http://127.0.0.1:8080`，前端业务代码只使用相对路径；不为前端开发开放任意来源 CORS。后续由 Nginx 同源反向代理复用相同接口路径。
+- 仅使用现有 `X-API-Key` 认证：连接时调用 `GET /api/v1/whoami` 验证；API Key 只保存在当前页面运行内存，不写入 localStorage、sessionStorage、Cookie、URL、`VITE_*` 环境变量、构建产物或 Console，不展示认证请求头。刷新后需要重新输入密钥，借助 URL 中的工单/任务 ID 重新加载。断开、认证失效或切换用户时必须清空旧用户工单/任务/报告/Trace，取消请求与轮询，并防止旧响应覆盖新状态。`/healthz` 成功不能证明 Worker 健康。
+- 页面仅保留两个主要业务视图：工单中心（`/tickets`，`/` 重定向）与诊断工作台（`/tickets/:ticketId/jobs/:jobId`），以及轻量 API Key 连接抽屉/弹窗。界面以简体中文为主，保留必要英文技术名；不添加统计大屏、虚构监控、场景管理、用户管理、评测平台或营销页面。
+
+**工单中心**：
+- 列表支持状态过滤（全部 / OPEN / IN_PROGRESS / RESOLVED）、真实接口分页（无 total 时只展示上一页/下一页）、刷新、新建工单、打开详情、开始诊断、查看历史诊断/已有任务报告与人工确认状态流转；不虚构总记录数。
+- 新建工单字段为标题、服务名、优先级、故障描述，前端校验对齐后端限制（标题去空白后 1..200 字符、描述 1..10000 字符、服务名 1..64 字符、优先级 1..3 默认 2）。提供可编辑模板（gateway-api、inference-worker、local-test 与 case-001 场景工单），模板只填写用户可提交字段，不含答案、required_facts 或评分信息，也不得伪造 Worker 部署状态。表单只由用户点击提交，不在 Effect 中自动创建或诊断。
+- 工单状态机严格遵守 `OPEN -> IN_PROGRESS -> RESOLVED`，禁止回退或跳级；诊断成功不自动关闭工单，关闭需用户明确确认。前端必须区分工单状态与诊断任务状态，不把 `IN_PROGRESS` 工单等同于 Agent 正在执行。
+
+**幂等提交、轮询与错误处理**：
+- 每次用户明确发起的新诊断意图用 Web Crypto 生成新的随机 `Idempotency-Key`（`crypto.randomUUID()` 或等价随机值）；请求进行中禁用重复提交。同一提交因网络超时/响应丢失而重试时必须复用原 Key，用户明确点击“重新诊断”时生成新 Key；HTTP 层不得在重试时静默换 Key。`Idempotency-Key` 不是 API Key。
+- 创建并诊断是两个请求：创建成功但诊断失败时必须保留已创建 TicketID，明确提示工单已创建并支持仅对该工单重试诊断，不重新创建同一工单；工单创建无后端幂等协议，不假设其可幂等重放。
+- 轮询使用有界 `setTimeout`（约 3～5 秒）在上一轮请求完成后安排下一轮，禁止无条件 `setInterval`；状态与 Trace 分频刷新，终态停止，页面不可见时暂停或降低频率，离开页面/切换用户/认证失效停止并取消在途请求；429 退避；Token 缺失显示不可用而非 0；长时间运行只能提示检查 Worker，不能私自把数据库任务标为失败。失败时展示安全错误文本、Attempt 与已完成轨迹。统一 Fetch 封装处理 400/401/403/404/409/429/500/503，使用自然语言提示并保留必要 HTTP 状态与安全说明，不展示后端内部堆栈，不无限自动重试。Fetch 请求与响应体读取必须处于同一超时、取消和网络异常边界内，响应体读取阶段中断/超时/取消要正确分类；已收到的 HTTP 业务错误状态不得被改写成网络错误。2xx 响应必须通过最小运行时校验：空响应、非法 JSON、`null` 或缺失合法关键 ID 的对象不得伪装为有效工单/任务；写操作（创建工单、提交诊断）出现此类未确认结果按不确定处理，诊断重试复用原 Idempotency-Key，工单创建不自动重建。终态后常规轮询停止；若最终 Trace 或 Report 获取失败，提示准确原因并提供手动重新获取入口，不承诺未实现的自动重试。
+- 诊断工作台桌面三栏：左栏工单/任务信息与操作，中栏基于 `GET /jobs/:id/trace` 的真实 Attempt + EventSeq 交错时间线（支持全部/仅模型/仅工具、Attempt 筛选、单条展开、原始 JSON 与历史 `event_seq=0` 兼容），右栏 v0.2 报告与证据。移动端合理堆叠，不产生严重水平滚动。URL 中 TicketID 必须与 Job 返回的 `ticket_id` 一致，否则拒绝混合展示。
+- 证据回溯必须按最终成功执行的 AttemptNo 定位 Tool Step，再按 `fact_id` 定位该步骤 `output_json.facts` 中事实，自动调整筛选、展开事件、平滑滚动并高亮；禁止仅按 StepNo 跨 Attempt 搜索。无 `fact_id` 时只做步骤级定位，不虚构结构化证据；无法定位时明确说明原因。模型事件展示 trace 的真实字段（model/prompt_version/duration/tokens/finish_reason/error_category 等），不展示或伪造思维链；前端可区分离线 Mock、脚本化演示与有记录的实际模型名，信息不足时显示未知。报告区分 `SUPPORTED`、`SUSPECTED`、`INCONCLUSIVE`、`NO_ANOMALY`，不得将 `SUSPECTED` 展示为确定根因；历史报告缺少 v0.2 字段时标注历史报告，不补造新协议状态。
+- 所有工单文本、工具输入输出、日志、模型输出与报告均视为不可信文本，使用 React 文本节点安全渲染；禁止 `dangerouslySetInnerHTML`、`innerHTML`、`eval` 或直接渲染可信 HTML/Markdown。JSON 查看器使用格式化文本实现，不引入大型依赖。
+
+### 6.22 Step 5：脚本化六工具演示模式（`LLM_MODE=scripted`）
+
+在保留既有 `LLM_MODE=mock`（DemoMock 三工具最小脚本）与 `LLM_MODE=openai` 行为的前提下，新增明确的本地脚本化演示模式：`LLM_MODE=scripted` 必须同时配置 `OBSERVATION_MODE=scenario` 且 `SCENARIO_ID=case-001`，不兼容配置在 Worker 启动阶段明确失败；不需要真实 API Key，不调用付费模型。脚本化模式实现仍复用 `agent.LLMClient` 接口、既有 Agent Loop、`toolStepExecutor`、`Registry.ExecuteAudited`、`FactIndex` 与真实 `StepRecorder`/`LLMCallRecorder`，不修改正式调度、租约、工具权限或观测缺口机制，不写数据库伪造结果。
+
+脚本仅驱动 `case-001` 的演示调用序列，数据全部来自真实工具返回：先通过 `get_ticket` 读取真实工单快照服务名，再依次查询根服务 `15m` 指标、日志、`24h` 发布、依赖与手册；根据依赖工具的真实输出选择下游服务查询日志，并从本次可用工具授权范围选择共享数据服务查询指标。最终报告由脚本从本轮实际工具消息中的 `facts` 动态选择事实并引用真实 `fact_id`/`step_no`，程序仍按既有规则回填原值。支持 `SUPPORTED / pool_exhausted` 时必须同时满足：连接池使用率事实来自本次成功执行、面向共享数据服务且服务一致的指标查询，Kind=`metric`、Name=`connection_pool_usage_percent`，数值合法且达到阈值；下游日志事实来自本次成功执行、面向已发现下游服务的日志查询，服务一致、Kind=`log_group`、Name=`error_group`，具备合法结构和正数 count，实际 pattern 与连接池等待/超时相关（需遍历该次查询的全部日志组，不能只看第一项）。无关日志、错误服务来源的连接池事实、下游日志缺失或无效、任一关键观测工具失败、或证据不足时，一律返回 `INCONCLUSIVE / insufficient_evidence`，文本不得声称未发生的连接等待异常。不得读取 `eval_specs.json`、标准答案、场景根因标签，不硬编码 `s8_f1`、99%、164 次等观测结果，不绕过 Registry/审计。数值解析仅按标准 JSON 解码实际产生的 `float64` 路径处理。每个响应记录清晰可辨的模型名（如 `scripted-scenario-demo`），前端据此标注为“脚本化演示”，不得宣称为真实 AI 自主诊断。
+
 ---
 
-## 七、REST API 契约（9 个核心接口）
+## 七、REST API 契约（10 个核心接口）
 
 所有接口均需 Header：`X-API-Key: <key>`（映射为 `ctx.UserID`）。所有单资源查询/修改必须校验 `user_id` 归属，无效密钥 401、越权资源统一 404、非法状态流转 409、限流 429，输入长度限制。PATCH 仅允许 OPEN → IN_PROGRESS → RESOLVED 或同状态重放；并发更新使用旧状态条件更新，同目标并发按幂等重放处理，更高状态的并发推进返回 409，不得回退。禁止删除，保留审计；limit 默认 20 最大 100，offset 非负，按 created_at DESC, id DESC 排序。
 
-`cmd/api` 当前实际注册 9 个核心业务接口（下表）以及辅助接口：`GET /healthz`（公开存活检查）、`GET /api/v1/whoami`（位于 `/api/v1` 鉴权与默认限流组内，返回当前 `user_id`）。
+`cmd/api` 当前实际注册 10 个核心业务接口（下表）以及辅助接口：`GET /healthz`（公开存活检查）、`GET /api/v1/whoami`（位于 `/api/v1` 鉴权与默认限流组内，返回当前 `user_id`）。`GET /workbench` 旧静态工作台已移除，前端由独立 `web/` 开发服务（Vite 代理 `/api`、`/healthz` 到 `127.0.0.1:8080`）或后续同源反向代理提供。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -657,6 +690,7 @@ Worker 通过环境变量 `OBSERVATION_MODE` 选择观测来源：默认 `fixtur
 | `GET` | `/api/v1/tickets/:id` | 获取工单详情 |
 | `PATCH` | `/api/v1/tickets/:id` | 更新工单（如人工确认关闭 `status=2`） |
 | `POST` | `/api/v1/tickets/:id/diagnose` | 发起异步诊断（Header 必传 `Idempotency-Key`），返回 `202` |
+| `GET` | `/api/v1/tickets/:id/jobs` | 查询当前用户工单下的历史诊断任务（支持 `limit`/`offset`，默认 20 最大 100，按 `created_at DESC, id DESC`） |
 | `GET` | `/api/v1/jobs/:id` | 查询任务状态（`PENDING` / `RUNNING` / `SUCCEEDED` / `FAILED`） |
 | `GET` | `/api/v1/jobs/:id/steps` | 查询 Agent 工具调用审计步骤 |
 | `GET` | `/api/v1/jobs/:id/report` | 获取最终诊断报告（先校验归属；未成功返回 409） |

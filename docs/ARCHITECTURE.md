@@ -2,7 +2,7 @@
 
 > 本文档用于快速建立全局心智模型、查阅关键设计决策（ADR）与定位源码。完整开发约束以 [docs/SPEC.md](SPEC.md) 为准；后续演进计划见 [docs/ROADMAP.md](ROADMAP.md)；动态交互演示请直接在浏览器打开 [docs/playground.html](playground.html)。
 
-> 当前实现基线为 `v0.4.0` 及后续 Step 1～3 工程收口，未创建新的 Git Tag。主体功能冻结；F1.1 通过 GET /workbench 提供静态任务展示，业务请求仍走鉴权 API。F2 演示录像与 F3 发布材料暂缓，详见 [docs/ROADMAP.md](ROADMAP.md)。
+> 当前实现基线为 `v0.4.0` 及后续 Step 1～5 工程推进，未创建新的 Git Tag。Step 5 已用 `web/` 的 React + TypeScript + Vite + Tailwind CSS 工作台替代旧静态工作台，并新增只读工单诊断历史接口与 `LLM_MODE=scripted` 本地演示模式；F2 演示录像与 F3 发布材料仍暂缓，详见 [docs/ROADMAP.md](ROADMAP.md)。
 
 ---
 
@@ -163,6 +163,13 @@ stateDiagram-v2
    - 每个真实 Job 使用 DB 中的 JobID/TicketID/TicketSnapshot/AttemptNo/run_token 执行，构造独立 TaskScope/Registry/FactIndex/步骤与观察状态；真实工单服务必须与场景根服务一致，否则作为不可重试安全失败结束，避免 fixture 回退或伪造成功。
    - 场景工具构造器复制 map/slice，共享场景保持只读；Worker 只读运行观测结构，不接触评测答案文件，也不把场景 ID/路径写入模型消息。DemoMock 在 scenario 模式下仍只做三工具最小脚本，六工具完整验证通过脚本化 Mock 端到端验收与真实模型路径实现。
 
+14. **Step 5 React 工作台与脚本化演示的边界是什么？**
+    - `web/` 是独立 React 19 + TypeScript strict + Vite + Tailwind CSS + React Router + Lucide React 工程，使用原生 Fetch；Vite 仅代理 `/api` 与 `/healthz` 到本地 Go API，不开放任意 CORS。API Key 沿用 `X-API-Key`，只保存在页面内存，刷新后通过 URL 中的工单/任务 ID 与重新输入的密钥恢复。
+    - 前端只新增 `GET /api/v1/tickets/:id/jobs` 这一只读接口：先校验工单归属，再以 `ticket_id + user_id` 约束分页查询并返回安全投影，按 `created_at DESC, id DESC` 排序；不修改数据库、任务状态机、消息格式或缓存语义。
+    - 诊断提交在用户明确操作时为每个意图生成新 `Idempotency-Key`；同一次网络不确定重试复用原 Key，创建与诊断拆成两个请求并处理“工单已创建、诊断失败”的部分成功。轮询使用有界 `setTimeout`，可见性暂停、终态停止、429 退避，认证失效或切换用户时取消请求并清空旧数据。
+    - 证据回溯严格按最终成功 AttemptNo 定位 Tool Step，再按 `fact_id` 定位 `output_json.facts` 并高亮；禁止跨 Attempt 仅按 StepNo 匹配。报告区分四种 v0.2 状态，历史报告只读兼容且不伪造协议字段。
+    - `LLM_MODE=scripted` 只支持 `case-001` 且要求 `OBSERVATION_MODE=scenario`，实现复用既有 `LLMClient`、Agent Loop、审计与 FactIndex；调用序列根据真实工具结果与工具授权 schema 推导，最终报告引用真实 `fact_id`，缺失关键观测时保守 `INCONCLUSIVE`，不读取 `eval_specs.json`。旧 `mock`（DemoMock 三工具）与 `openai` 行为保持兼容。
+
 ---
 
 ## 6. 源码快速导航与对应验证测试
@@ -182,7 +189,8 @@ stateDiagram-v2
 | LLM 协议、上下文预算与事实索引 | `internal/agent/openai.go`, `internal/agent/context_budget.go`, `internal/agent/facts.go` | `go test -v ./internal/agent -run 'TestOpenAI\|TestTrimMessages\|TestFact'` |
 | Agent Loop、总预算与 v0.2 报告校验 | `internal/agent/loop.go`, `internal/agent/report.go`, `internal/agent/facts.go` | `go test -v ./internal/agent -run 'TestLoopRun\|TestDefaultOutputTokenBudget\|TestV2'` |
 | Agent/Fixed 共享步骤执行与审计 | `internal/agent/execution.go`, `internal/agent/fixed_workflow.go` | `go test -v ./internal/agent -run 'TestLoopRun\|TestRunFixedWorkflow'` |
-| 离线 DemoMock 与脚本化 Mock | `internal/agent/demo_mock.go`, `internal/agent/llm.go` | `go test -v ./internal/agent -run 'TestDemoMock\|TestLoopRun'` |
+| 离线 DemoMock 与脚本化模式 | `internal/agent/demo_mock.go`, `internal/agent/scripted_demo.go`, `internal/agent/llm.go` | `go test -v ./internal/agent -run 'TestScriptedDemo\|TestDemoMock\|TestLoopRun'` |
+| React 工作台与只读历史接口 | `web/src/`, `internal/handler/job.go`, `internal/service/job.go`, `internal/repo/job.go` | `cd web && npm run lint && npm run build`；`TestAcceptance_TicketJobHistoryOwnershipPagination` |
 | Worker 场景装配与端到端链路 | `internal/worker/executor.go`, `internal/scenario/scope.go`, `cmd/worker/main.go` | `TestAcceptance_WorkerScenarioHTTPEndToEnd`, `TestAcceptance_WorkerScenarioJobIsolationAndFixtureMode` |
 | 观测缺口与 NO_ANOMALY 边界 | `internal/agent/observation_gap.go`, `internal/agent/observation_gap_test.go` | `go test -v ./internal/agent -run 'TestNoAnomaly\|TestObservationGap\|TestFixedWorkflow.*ObservationGap'` |
 | 离线评测与多实例压测 | `internal/eval/scorer.go`, `cmd/eval/main.go`, `cmd/bench/main.go` | `go test -v ./internal/eval ./cmd/bench` |
