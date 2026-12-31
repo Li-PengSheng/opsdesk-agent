@@ -197,7 +197,9 @@ func executeCase(mode string, client agent.LLMClient, model string, observation 
 		}
 		result, runErr = agent.RunFixedWorkflowForJob(ctx, fixedClient, registry, recorder, 1, 1, observation.Ticket.ServiceName, 1)
 	} else {
-		loop, loopErr := agent.NewLoop(client, registry, recorder, 1024)
+		// Keep the budget non-positive so Eval Agent inherits the shared default
+		// instead of diverging from Fixed Workflow.
+		loop, loopErr := agent.NewLoop(client, registry, recorder, 0)
 		if loopErr != nil {
 			return eval.CaseRunOutcome{}, steps, calls, loopErr, time.Since(startedAt)
 		}

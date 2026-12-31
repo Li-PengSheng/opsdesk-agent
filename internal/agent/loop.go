@@ -30,6 +30,10 @@ const (
 	// MaxLLMCalls limits model requests in one diagnosis.
 	MaxLLMCalls = 10
 
+	// defaultMaxTokens is the single default output-token budget shared by Loop
+	// and Fixed Workflow. Worker and Eval rely on NewLoop's non-positive fallback
+	// instead of passing their own literal, so runtime behavior and Fixed-vs-Agent
+	// experiment budgets stay aligned when this default changes.
 	defaultMaxTokens = 2048
 	llmCallTimeout   = 15 * time.Second
 	toolCallTimeout  = 5 * time.Second
@@ -145,12 +149,13 @@ type Loop struct {
 	maxTokens   int
 }
 
-// NewLoop creates a loop with a required recorder and defaults non-positive token limits to 2048.
+// NewLoop creates a loop with a required recorder and defaults non-positive token limits to defaultMaxTokens (2048).
 func NewLoop(llm LLMClient, registry *Registry, recorder StepRecorder, maxTokens int) (*Loop, error) {
 	if llm == nil || registry == nil || recorder == nil {
 		return nil, ErrInvalidLoopConfig
 	}
 	if maxTokens <= 0 {
+		// Non-positive is the shared-default signal; positive values remain explicit overrides.
 		maxTokens = defaultMaxTokens
 	}
 

@@ -100,7 +100,7 @@ func run() error {
 			})
 		}
 
-		loop, err := agent.NewLoop(llm, registry, recorder, 1024)
+		loop, err := newWorkerLoop(llm, registry, recorder)
 		if err != nil {
 			return nil, err
 		}
@@ -159,4 +159,11 @@ func run() error {
 		}
 	}
 	return nil
+}
+
+// newWorkerLoop builds the worker Agent Loop with NewLoop's shared default output
+// token budget. The non-positive argument is intentional: a literal here would
+// override the shared default and drift from Eval Agent and Fixed Workflow.
+func newWorkerLoop(llm agent.LLMClient, registry *agent.Registry, recorder agent.StepRecorder) (*agent.Loop, error) {
+	return agent.NewLoop(llm, registry, recorder, 0)
 }
