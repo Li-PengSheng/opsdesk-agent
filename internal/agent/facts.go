@@ -332,11 +332,24 @@ type FactCitation struct {
 	FactID string `json:"fact_id"`
 }
 
+// FactStepState describes whether a successful step has citable facts in one FactIndex.
+type FactStepState uint8
+
+const (
+	// FactStepNotRegistered means the index has no trusted registration for the step.
+	FactStepNotRegistered FactStepState = iota
+	// FactStepNoFacts means the step succeeded and was registered with zero citable facts.
+	FactStepNoFacts
+	// FactStepHasFacts means the step has at least one registered citable fact.
+	FactStepHasFacts
+)
+
 // FactIndex stores facts for exactly one job attempt and never accepts failed-step facts.
 type FactIndex struct {
-	jobID     int64
-	attemptNo int32
-	facts     map[factIndexKey]Fact
+	jobID          int64
+	attemptNo      int32
+	facts          map[factIndexKey]Fact
+	stepFactCounts map[int32]int
 }
 
 type factIndexKey struct {
@@ -347,28 +360,78 @@ type factIndexKey struct {
 // NewFactIndex creates an empty in-memory fact index bound to one job and attempt.
 func NewFactIndex(jobID int64, attemptNo int32) *FactIndex {
 	return &FactIndex{
-		jobID:     jobID,
-		attemptNo: attemptNo,
-		facts:     make(map[factIndexKey]Fact),
+		jobID:          jobID,
+		attemptNo:      attemptNo,
+		facts:          make(map[factIndexKey]Fact),
+		stepFactCounts: make(map[int32]int),
 	}
 }
 
-// RecordStep records facts only when the supplied job, attempt, and success status match this index.
+// RecordStep records facts and the step registration only when the supplied job,
+// attempt, success status, and all fact IDs are canonical and unique for this index.
+// It validates the whole batch before writing so an invalid or duplicate fact can
+// never leave partial facts or turn the step into a legitimate factless step; a
+// successful step with zero facts is registered explicitly so report parsing can
+// distinguish it from an unregistered/abnormal step.
 func (i *FactIndex) RecordStep(jobID int64, attemptNo, stepNo int32, status int16, facts []Fact) {
 	if i == nil || jobID != i.jobID || attemptNo != i.attemptNo || stepNo < 1 || status != stepStatusSuccess {
 		return
 	}
-	prefix := fmt.Sprintf("s%d_f", stepNo)
+	if _, already := i.stepFactCounts[stepNo]; already {
+		// One step number is registered once per attempt; ignore repeats rather
+		// than letting a later recording flip a factful step to factless.
+		return
+	}
+	seen := make(map[string]struct{}, len(facts))
 	for _, fact := range facts {
-		if !strings.HasPrefix(fact.FactID, prefix) {
-			continue
+		if !validFactIDForStep(stepNo, fact.FactID) {
+			return
 		}
-		factOrdinal, err := strconv.Atoi(strings.TrimPrefix(fact.FactID, prefix))
-		if err != nil || factOrdinal < 1 {
-			continue
+		if _, duplicate := seen[fact.FactID]; duplicate {
+			return
 		}
+		seen[fact.FactID] = struct{}{}
+	}
+	for _, fact := range facts {
 		i.facts[factIndexKey{stepNo: stepNo, factID: fact.FactID}] = fact
 	}
+	i.stepFactCounts[stepNo] = len(facts)
+}
+
+func validFactIDForStep(stepNo int32, factID string) bool {
+	prefix := fmt.Sprintf("s%d_f", stepNo)
+	if !strings.HasPrefix(factID, prefix) {
+		return false
+	}
+	ordinal := strings.TrimPrefix(factID, prefix)
+	if ordinal == "" || ordinal[0] == '0' {
+		return false
+	}
+	for _, ch := range ordinal {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	_, err := strconv.Atoi(ordinal)
+	return err == nil
+}
+
+// StepFactState returns whether stepNo is a registered successful step with facts.
+// It rejects an unavailable index, a scope mismatch, an invalid/out-of-range step,
+// or an unregistered/abnormal step instead of returning a factless fallback that
+// could let free-text detail bypass fact validation.
+func (i *FactIndex) StepFactState(jobID int64, attemptNo int32, stepNo int) (FactStepState, error) {
+	if i == nil || jobID != i.jobID || attemptNo != i.attemptNo || stepNo < 1 || int64(stepNo) > int64(^uint32(0)>>1) {
+		return FactStepNotRegistered, fmt.Errorf("%w: fact index scope mismatch", ErrInvalidDiagnosisReport)
+	}
+	count, registered := i.stepFactCounts[int32(stepNo)]
+	if !registered {
+		return FactStepNotRegistered, fmt.Errorf("%w: step facts not registered", ErrInvalidDiagnosisReport)
+	}
+	if count > 0 {
+		return FactStepHasFacts, nil
+	}
+	return FactStepNoFacts, nil
 }
 
 // Lookup returns a fact only when all job, attempt, step, and fact identifiers match the index.

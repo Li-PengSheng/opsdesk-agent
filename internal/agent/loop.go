@@ -182,7 +182,7 @@ cause_code 只能从所有案例共享的标准故障分类词表中选一个：
 - suspected_root_cause：非空字符串。
 - diagnosis_status：必须且只能是 SUPPORTED、SUSPECTED、INCONCLUSIVE、NO_ANOMALY 之一。
 - cause_code：必填规范短码，仅用小写字母、数字、下划线或连字符，长度 1..64。
-- evidence：数组；有 facts 时优先只提交 {"step_no": <整数>, "fact_id": "<fact_id>"}；没有 facts 的兼容场景可提交 {"step_no": <整数>, "detail": "<非空字符串>"}。step_no 只能引用本次执行成功的工具步骤；失败步骤不得作为证据。facts 的值和展示 detail 由程序回填，不要提交 fact 字段。SUPPORTED 和 NO_ANOMALY 必须至少引用一条 metric/log_group/deployment/dependency 当前观测；SUSPECTED 至少一条有效证据；INCONCLUSIVE 可用空数组。手册、知识库与工单只能辅助解释，不能替代当前观测；当前观测工具（query_service_metrics、query_service_logs、get_recent_deployments、get_service_dependencies）只要存在本轮尚未恢复的执行失败或数据不可用，就不能判为 NO_ANOMALY，也不能用其他服务、窗口或工具的成功结果掩盖；同一工具和相同参数的重试成功可解除该查询的缺口。合法的空数组或空记录不是查询失败；不必调用全部观测工具，但不得忽略已发生的未恢复观测失败。
+- evidence：数组；引用已经提供 facts 的步骤时必须提交 {"step_no": <整数>, "fact_id": "<fact_id>"}，不得改用自由文本 detail；只有成功步骤确实没有可引用 facts 时，才可提交 {"step_no": <整数>, "detail": "<非空字符串>"}。step_no 只能引用本次执行成功的工具步骤；失败步骤不得作为证据。facts 的值和展示 detail 由程序回填，不要提交 fact 字段，模型提供的 detail 不会覆盖程序回填内容。SUPPORTED 和 NO_ANOMALY 必须至少引用一条 metric/log_group/deployment/dependency 当前观测；SUSPECTED 至少一条有效证据；INCONCLUSIVE 可用空数组。手册、知识库与工单只能辅助解释，不能替代当前观测；当前观测工具（query_service_metrics、query_service_logs、get_recent_deployments、get_service_dependencies）只要存在本轮尚未恢复的执行失败或数据不可用，就不能判为 NO_ANOMALY，也不能用其他服务、窗口或工具的成功结果掩盖；同一工具和相同参数的重试成功可解除该查询的缺口。合法的空数组或空记录不是查询失败；不必调用全部观测工具，但不得忽略已发生的未恢复观测失败。
 - recommended_actions：至少包含一个非空字符串的数组。
 - needs_human_confirmation：必填布尔值，只能是 true 或 false，不能省略或为 null。
 不要添加额外字段，不要输出 Markdown 代码块（尤其是带 json 标记的代码块），也不要在 JSON 前后输出任何其他文字。`
@@ -574,8 +574,23 @@ func parseDiagnosisReport(
 	for idx, candidate := range raw.Evidence {
 		if candidate.FactID == "" {
 			// Legacy/mock reports without facts retain A1's successful-step + detail rule.
-			if !succeededSteps[candidate.StepNo] || strings.TrimSpace(candidate.Detail) == "" {
+			if !validReportStepNo(candidate.StepNo) || !succeededSteps[candidate.StepNo] || strings.TrimSpace(candidate.Detail) == "" {
 				return DiagnosisReport{}, fmt.Errorf("%w: invalid evidence", ErrInvalidDiagnosisReport)
+			}
+			if v2Protocol {
+				state, err := factIndex.StepFactState(jobID, attemptNo, candidate.StepNo)
+				if err != nil {
+					return DiagnosisReport{}, err
+				}
+				switch state {
+				case FactStepNoFacts:
+					// Only a registered successful step with no citable facts may use detail compatibility.
+				case FactStepHasFacts:
+					return DiagnosisReport{}, fmt.Errorf("%w: evidence for step with facts requires fact_id", ErrInvalidDiagnosisReport)
+				default:
+					// Never downgrade an unknown index state into a factless compatibility path.
+					return DiagnosisReport{}, fmt.Errorf("%w: fact index state unavailable", ErrInvalidDiagnosisReport)
+				}
 			}
 			evidence[idx] = Evidence{StepNo: candidate.StepNo, Detail: candidate.Detail}
 			continue
@@ -592,6 +607,7 @@ func parseDiagnosisReport(
 		for idx, fact := range resolved {
 			factCopy := fact
 			position := citationPositions[idx]
+			// Rebuild detail from the verified Fact; any model-supplied detail is ignored.
 			evidence[position] = Evidence{
 				StepNo: citations[idx].StepNo,
 				FactID: citations[idx].FactID,
@@ -680,4 +696,11 @@ func formatFactEvidenceDetail(fact Fact) string {
 		label = fact.Service + " " + label
 	}
 	return label + "=" + fact.FormatValue()
+}
+
+// validReportStepNo rejects values that cannot round-trip to a positive int32
+// step key; otherwise a large model-supplied step_no could truncate into an
+// existing step and match the wrong evidence.
+func validReportStepNo(stepNo int) bool {
+	return stepNo >= 1 && int64(stepNo) <= int64(^uint32(0)>>1)
 }

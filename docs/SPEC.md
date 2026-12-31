@@ -423,11 +423,26 @@ B4 真实模型三例实测由 `internal/agent/scenario_live_test.go` 提供，�
 
 报告解码使用不含 `fact` 字段的私有 evidence 类型并启用未知字段拒绝。模型可以只提交 `{ "step_no": 4, "fact_id": "s4_f1" }`；程序从本轮索引回填原始 `Fact`，并按服务、事实名和值生成 `detail`。没有 `fact_id` 的旧/mock 报告继续使用 A1 规则：必须引用成功步骤且提供非空 `detail`。模型伪造的 `fact` 对象始终拒绝。
 
+`FactIndex` 除 `job/attempt/step/fact` 四元组事实映射外，还必须登记每个成功步骤的事实状态，区分：该成功步骤已登记可引用事实、该成功步骤已登记且确实没有可引用事实、未登记/作用域不匹配/登记异常。只有成功且审计已落盘的 `StepRecorder` 步骤才允许登记；失败状态、作用域错误、非法步骤号或包含非法 `fact_id` 的登记不得创建“无事实”状态，也不得保存部分非法事实。判断步骤是否具有事实只能依据该登记状态与事实映射，不得通过 fact_id 命名规则猜测、遍历推断或搜索工具 JSON/模型 detail 来判断。
+
+`fact_id` 的规范形式为 `s<stepNo>_f<positiveOrdinal>`：步骤号使用规范十进制正整数，序号必须是程序生成的正十进制整数，不接受前导零（如 `s2_f01`）、正负号（如 `s2_f+1`）、空白或其他非规范格式；序号不要求连续（如 `s2_f10` 合法）。`RecordStep` 必须先在内存中完整校验本批全部 `fact_id` 的规范性与唯一性，再统一写入事实映射与步骤登记；同一批出现重复 `fact_id`（即使 Value 相同）或任意非法 `fact_id` 时拒绝整批登记，不得部分写入、不得以后一条覆盖前一条、不得使登记数量与唯一事实数量不一致，也不得登记为无事实步骤。已成功登记的步骤不得被后续重复登记覆盖。
+
 ### 6.10 C2 v0.2 报告协议与历史兼容
 
 新报告使用 `report_version: "v0.2"`、`diagnosis_status`（`SUPPORTED`、`SUSPECTED`、`INCONCLUSIVE`、`NO_ANOMALY`）和 `cause_code`。三个新字段只要出现任意一个，即启用 v0.2 严格校验：空 `report_version` 归一为 `v0.2`，非空版本必须精确匹配；状态必须属于上述枚举；`cause_code` 必填，匹配 `[a-z0-9_-]{1,64}`。全部省略时按旧五字段报告执行原 A1/C1 校验，不自动补写新字段。
 
 v0.2 状态规则：`SUPPORTED` 至少引用一条当前观测事实；`SUSPECTED` 至少有一条有效证据；`INCONCLUSIVE` 允许空证据；`NO_ANOMALY` 至少引用一条当前观测事实。当前观测仅指 `metric`、`log_group`、`deployment`、`dependency` facts；`runbook` 与 `ticket` 只能辅助解释。失败工具步骤不是事实，查询失败绝不能支撑 `NO_ANOMALY`。
+
+v0.2 事实引用严格性（防止自由文本 detail 绕过已存在事实的校验）：
+
+- 协议识别继续使用现有 `v2Protocol` 判定：`report_version`、`diagnosis_status`、`cause_code` 任一字段出现即进入 v0.2 严格校验；三者全部省略仍按旧版五字段报告执行原有 A1/C1 兼容规则，不因当前实现能够提取事实而失效，也不把缺失版本字段自动视为 v0.2。
+- v0.2 报告引用一个成功且已登记可引用事实的步骤时，必须提交有效的 `fact_id`；即使模型提供的 `detail` 与真实值一致，缺少 `fact_id` 也必须拒绝。只有目标成功步骤已登记为“确实没有可引用事实”时，才允许继续使用 `step_no` + 非空 `detail` 的兼容入口。
+- FactIndex 为 nil、Job/Attempt 作用域不匹配、目标步骤未登记、步骤状态异常或事实登记异常时，必须按 `ErrInvalidDiagnosisReport` 安全拒绝，不得降级为“该步骤没有 Facts”。失败步骤、未知步骤、越界 `step_no`，以及其他 Job/Attempt/步骤的 Fact 均不是有效引用。
+- 每一条 evidence 独立校验；任意一条非法证据导致整份报告拒绝，不得静默删除非法证据、自动猜测/补选 fact_id 或替模型选择某条事实。模型直接提交 `fact` 对象继续拒绝。
+- 有效 `fact_id` 引用仍由程序从本轮 FactIndex 回填原始 `Fact` 并生成 `detail`，模型提供的 `detail` 不得覆盖程序回填内容。允许兼容的自由文本 `detail` 仅属于步骤级引用，不产生 `Evidence.Fact`，不得被标记为已校验 Fact，也不能满足 `SUPPORTED` / `NO_ANOMALY` 对当前观测事实的要求。
+- `NO_ANOMALY` 同时保留 BUG-03 的未恢复观测缺口规则；历史已存储报告、Job Report API 返回、缓存命中/回源字节表示及旧五字段报告均不因本约束改变。本次收紧未重新调用真实模型评测，历史 C6 归档保持原样，不得宣称已获得新协议下的真实模型评测结果。
+
+验收条件：v0.2 对有事实步骤仅提交 detail（无论内容真伪）被拒绝；有效 fact_id 引用通过且 detail 由程序回填；同一报告混合有效 fact_id 与有事实步骤的非法 detail 整份拒绝；确实无事实的成功步骤 detail 在符合协议条件时通过；索引为空/作用域错误/未登记/失败步骤/越界步骤不得降级通过；旧五字段报告即使步骤可提取事实仍按旧规则通过；DemoMock 正常；Fixed Workflow 与 Agent 规则一致；BUG-03 缺口测试继续通过。
 
 `NO_ANOMALY` 的观测缺口规则（防止其他成功观测掩盖未恢复的查询失败）：
 
